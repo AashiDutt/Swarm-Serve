@@ -1,0 +1,597 @@
+# feature: behaviour that does not exist yet. No break -- the agent starts
+# from the pristine repository, and the acceptance test fails until the
+# feature is built. verify.py refuses a feature whose test already passes.
+
+- id: alpha-feat-01
+  repo: alpha
+  family: feature
+  title: Table.distinct
+  files: [tabby/table.py]
+  prompt: >
+    Add a method distinct() to Table in tabby/table.py. It returns a new
+    Table holding only the first occurrence of each distinct row, keeping the
+    original row order. Two rows are the same when every column has an equal
+    value; None equals None. The columns and the schema are unchanged, and
+    the original table is not modified.
+  acceptance: |
+    from tabby.table import Table
+
+    def _t():
+        return Table.build(
+            ["a", "b"],
+            [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}, {"a": 1, "b": "x"}, {"a": 2, "b": "z"}],
+            {"a": "int", "b": "str"},
+        )
+
+    def test_duplicates_are_removed_keeping_the_first():
+        out = _t().distinct()
+        assert out.to_dicts() == [
+            {"a": 1, "b": "x"}, {"a": 2, "b": "y"}, {"a": 2, "b": "z"},
+        ]
+
+    def test_columns_and_schema_survive():
+        out = _t().distinct()
+        assert out.columns == ("a", "b")
+        assert out.schema == {"a": "int", "b": "str"}
+
+    def test_nulls_compare_equal_to_each_other():
+        t = Table.build(["a"], [{"a": None}, {"a": None}, {"a": 1}], {"a": "int"})
+        assert t.distinct().column("a") == [None, 1]
+
+    def test_the_original_is_untouched():
+        t = _t()
+        t.distinct()
+        assert len(t) == 4
+
+- id: alpha-feat-02
+  repo: alpha
+  family: feature
+  title: a standard deviation aggregate
+  files: [tabby/aggregate.py]
+  prompt: >
+    Add a "stdev" aggregate to tabby/aggregate.py. It is the sample standard
+    deviation of the non-null values, as statistics.stdev computes it. It
+    skips nulls like every aggregate other than count. A group with fewer
+    than two non-null values has no sample standard deviation, so it returns
+    None rather than raising. Its result type is float.
+  acceptance: |
+    import math
+
+    from tabby.aggregate import AGGREGATES, aggregate, apply_one
+    from tabby.table import Table
+
+    def test_stdev_is_available():
+        assert "stdev" in AGGREGATES
+
+    def test_stdev_of_a_known_sample():
+        assert math.isclose(apply_one("stdev", [2, 4, 4, 4, 5, 5, 7, 9]), 2.138089935299395)
+
+    def test_stdev_skips_nulls():
+        assert math.isclose(apply_one("stdev", [1, None, 3]), apply_one("stdev", [1, 3]))
+
+    def test_fewer_than_two_values_has_no_stdev():
+        assert apply_one("stdev", [5]) is None
+        assert apply_one("stdev", [None]) is None
+        assert apply_one("stdev", []) is None
+
+    def test_the_result_type_is_float():
+        t = Table.build(
+            ["g", "v"], [{"g": "a", "v": 1}, {"g": "a", "v": 3}], {"g": "str", "v": "int"}
+        )
+        assert aggregate(t, ["g"], [("stdev", "v", "s")]).schema["s"] == "float"
+
+- id: alpha-feat-03
+  repo: alpha
+  family: feature
+  title: an offset clause
+  files: [tabby/query.py]
+  prompt: >
+    Add an "offset N" clause to the tabby query language, in tabby/query.py.
+    It comes after "limit" and skips the first N rows of the result. Offset
+    without limit is allowed. A negative offset is a QueryError, as is an
+    offset that is not a whole number. An offset past the end of the result
+    gives no rows.
+  acceptance: |
+    import pytest
+
+    from tabby.query import QueryError, run_query
+    from tabby.table import Table
+
+    def _t():
+        return Table.build(["v"], [{"v": i} for i in range(5)], {"v": "int"})
+
+    def test_offset_skips_the_first_rows():
+        assert run_query(_t(), "select v offset 2").column("v") == [2, 3, 4]
+
+    def test_offset_applies_after_limit():
+        assert run_query(_t(), "select v limit 3 offset 1").column("v") == [1, 2]
+
+    def test_offset_past_the_end_gives_nothing():
+        assert len(run_query(_t(), "select v offset 99")) == 0
+
+    def test_offset_zero_changes_nothing():
+        assert len(run_query(_t(), "select v offset 0")) == 5
+
+    def test_a_bad_offset_is_refused():
+        with pytest.raises(QueryError):
+            run_query(_t(), "select v offset -1")
+        with pytest.raises(QueryError):
+            run_query(_t(), "select v offset two")
+
+- id: alpha-feat-04
+  repo: alpha
+  family: feature
+  title: an inner join
+  files: [tabby/table.py]
+  prompt: >
+    Add a method join(other, on) to Table in tabby/table.py. It is an inner
+    join on the single column named by `on`, which must exist in both
+    tables. The result's columns are this table's, then the other table's
+    except `on`. A column name that appears in both tables, other than `on`,
+    is a ValueError. Rows whose join value is None never match, not even
+    another None. The result's schema merges both schemas. Row order follows
+    this table, then the other.
+  acceptance: |
+    import pytest
+
+    from tabby.table import ColumnError, Table
+
+    def _left():
+        return Table.build(
+            ["id", "name"],
+            [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}, {"id": None, "name": "c"}],
+            {"id": "int", "name": "str"},
+        )
+
+    def _right():
+        return Table.build(
+            ["id", "team"],
+            [{"id": 2, "team": "red"}, {"id": 1, "team": "blue"}, {"id": None, "team": "grey"}],
+            {"id": "int", "team": "str"},
+        )
+
+    def test_columns_and_schema():
+        out = _left().join(_right(), "id")
+        assert out.columns == ("id", "name", "team")
+        assert out.schema == {"id": "int", "name": "str", "team": "str"}
+
+    def test_matching_rows_are_joined_in_left_order():
+        out = _left().join(_right(), "id")
+        assert out.to_dicts() == [
+            {"id": 1, "name": "a", "team": "blue"},
+            {"id": 2, "name": "b", "team": "red"},
+        ]
+
+    def test_a_null_key_never_matches():
+        out = _left().join(_right(), "id")
+        assert all(row["id"] is not None for row in out.rows)
+
+    def test_a_missing_join_column_is_refused():
+        with pytest.raises(ColumnError):
+            _left().join(_right(), "nope")
+
+    def test_an_overlapping_column_is_refused():
+        other = Table.build(["id", "name"], [{"id": 1, "name": "z"}], {"id": "int", "name": "str"})
+        with pytest.raises(ValueError):
+            _left().join(other, "id")
+
+- id: alpha-feat-05
+  repo: alpha
+  family: feature
+  title: a datetime column type
+  files: [tabby/schema.py]
+  prompt: >
+    Add a "datetime" type to tabby/schema.py, for values written as
+    "YYYY-MM-DD HH:MM:SS". It sits between "date" and "str" in the order
+    tabby tries types, so a column of plain dates is still inferred as
+    "date" and a column of timestamps is inferred as "datetime" rather than
+    falling through to "str". coerce returns a datetime.datetime for it, and
+    a null cell is still None.
+  acceptance: |
+    import datetime as dt
+
+    from tabby.schema import TYPE_ORDER, coerce, infer_type
+
+    def test_datetime_sits_between_date_and_str():
+        assert "datetime" in TYPE_ORDER
+        assert TYPE_ORDER.index("date") < TYPE_ORDER.index("datetime")
+        assert TYPE_ORDER.index("datetime") < TYPE_ORDER.index("str")
+
+    def test_a_column_of_timestamps_is_a_datetime():
+        assert infer_type(["2021-03-01 09:30:00", "2019-07-04 23:59:59"]) == "datetime"
+
+    def test_a_column_of_plain_dates_is_still_a_date():
+        assert infer_type(["2021-03-01", "2019-07-04"]) == "date"
+
+    def test_coerce_returns_a_datetime():
+        got = coerce("2021-03-01 09:30:00", "datetime")
+        assert got == dt.datetime(2021, 3, 1, 9, 30, 0)
+
+    def test_a_null_cell_is_still_none():
+        assert coerce("NA", "datetime") is None
+
+    def test_a_mixed_column_still_falls_back_to_str():
+        assert infer_type(["2021-03-01 09:30:00", "whenever"]) == "str"
+
+- id: alpha-feat-06
+  repo: alpha
+  family: feature
+  title: negation in a where clause
+  files: [tabby/query.py]
+  prompt: >
+    Add a "not" prefix to terms in a tabby where clause, in tabby/query.py.
+    "not" negates the single term that follows it, and binds tighter than
+    "and", which binds tighter than "or". Negating a comparison includes
+    rows whose value is null, because "not (score > 5)" is true for a row
+    with no score; "not score is null" is the same as "score is not null".
+  acceptance: |
+    from tabby.query import run_query
+    from tabby.table import Table
+
+    def _t():
+        return Table.build(
+            ["n", "v"],
+            [{"n": "a", "v": 1}, {"n": "b", "v": 9}, {"n": "c", "v": None}],
+            {"n": "str", "v": "int"},
+        )
+
+    def test_not_negates_a_comparison():
+        assert sorted(run_query(_t(), "select n where not v > 5").column("n")) == ["a", "c"]
+
+    def test_not_includes_rows_with_a_null():
+        assert "c" in run_query(_t(), "select n where not v == 1").column("n")
+
+    def test_not_with_is_null():
+        assert sorted(run_query(_t(), "select n where not v is null").column("n")) == ["a", "b"]
+
+    def test_not_binds_tighter_than_and():
+        out = run_query(_t(), 'select n where not v > 5 and n == "a"')
+        assert out.column("n") == ["a"]
+
+    def test_a_plain_condition_is_unchanged():
+        assert run_query(_t(), "select n where v > 5").column("n") == ["b"]
+
+- id: alpha-feat-07
+  repo: alpha
+  family: feature
+  title: a choosable delimiter
+  files: [tabby/csvio.py]
+  prompt: >
+    Give read_csv_text, read_csv and write_csv_text in tabby/csvio.py a
+    keyword argument delimiter, defaulting to "," so every existing caller
+    is unaffected. It selects the field separator, so a tab-separated file
+    can be read and written. A delimiter that is not exactly one character
+    is a CSVError.
+  acceptance: |
+    import pytest
+
+    from tabby.csvio import CSVError, read_csv_text, write_csv_text
+
+    TSV = "name\tscore\nada\t91\nlinus\t74\n"
+
+    def test_a_tab_separated_file_reads():
+        table = read_csv_text(TSV, delimiter="\t")
+        assert table.columns == ("name", "score")
+        assert table.column("score") == [91, 74]
+
+    def test_the_default_is_still_a_comma():
+        table = read_csv_text("name,score\nada,91\n")
+        assert table.column("score") == [91]
+
+    def test_writing_uses_the_delimiter():
+        table = read_csv_text(TSV, delimiter="\t")
+        assert write_csv_text(table, delimiter="\t") == TSV
+
+    def test_a_round_trip_through_tabs():
+        table = read_csv_text(TSV, delimiter="\t")
+        again = read_csv_text(write_csv_text(table, delimiter="\t"), delimiter="\t")
+        assert again.to_dicts() == table.to_dicts()
+
+    def test_a_bad_delimiter_is_refused():
+        with pytest.raises(CSVError):
+            read_csv_text(TSV, delimiter="::")
+
+- id: beta-feat-01
+  repo: beta
+  family: feature
+  title: comma-joined constraints
+  files: [taskgraph/spec.py]
+  prompt: >
+    Let a constraint string hold several comma-separated constraints, all of
+    which must hold, in taskgraph/spec.py. parse_constraint(">=1.2.0,<2.0.0")
+    returns something whose allows() is true only for versions satisfying
+    every part, and whose str() is the parts joined by a comma in the order
+    written. Requirements such as "core>=1.2.0,<2.0.0" must parse too. A
+    single constraint keeps behaving exactly as it does now.
+  acceptance: |
+    import pytest
+
+    from taskgraph.spec import ConstraintError, parse_constraint, parse_requirement
+    from taskgraph.spec import parse_version as v
+
+    def test_every_part_must_hold():
+        both = parse_constraint(">=1.2.0,<2.0.0")
+        assert both.allows(v("1.2.0")) is True
+        assert both.allows(v("1.9.9")) is True
+        assert both.allows(v("2.0.0")) is False
+        assert both.allows(v("1.1.9")) is False
+
+    def test_three_parts():
+        c = parse_constraint(">=1.0.0,<3.0.0,!=2.0.0")
+        assert c.allows(v("2.0.0")) is False
+        assert c.allows(v("1.5.0")) is True
+
+    def test_str_keeps_the_order_written():
+        assert str(parse_constraint(">=1.2.0,<2.0.0")) == ">=1.2.0,<2.0.0"
+
+    def test_a_requirement_can_carry_several_parts():
+        r = parse_requirement("core>=1.2.0,<2.0.0")
+        assert r.name == "core"
+        assert r.constraint.allows(v("1.5.0")) is True
+        assert r.constraint.allows(v("2.1.0")) is False
+
+    def test_a_single_constraint_is_unchanged():
+        one = parse_constraint("^1.2.3")
+        assert str(one) == "^1.2.3"
+        assert one.allows(v("1.9.0")) is True
+
+    def test_a_bad_part_is_still_refused():
+        with pytest.raises(ConstraintError):
+            parse_constraint(">=1.2.0,garbage")
+
+- id: beta-feat-02
+  repo: beta
+  family: feature
+  title: Registry.latest
+  files: [taskgraph/registry.py]
+  prompt: >
+    Add a method latest(name) to Registry in taskgraph/registry.py. It
+    returns the newest Release of that package. An unknown package raises
+    UnknownPackage, as Registry.versions does.
+  acceptance: |
+    import pytest
+
+    from taskgraph.registry import Registry, UnknownPackage
+
+    def _r():
+        return Registry.from_rows([
+            ("core", "1.2.0", []), ("core", "1.10.0", []), ("core", "1.9.0", []),
+        ])
+
+    def test_latest_is_the_newest_version():
+        assert str(_r().latest("core").version) == "1.10.0"
+
+    def test_latest_returns_a_release():
+        assert _r().latest("core").name == "core"
+
+    def test_an_unknown_package_raises():
+        with pytest.raises(UnknownPackage):
+            _r().latest("ghost")
+
+    def test_a_single_release_is_its_own_latest():
+        registry = Registry.from_rows([("only", "0.1.0", [])])
+        assert str(registry.latest("only").version) == "0.1.0"
+
+- id: beta-feat-03
+  repo: beta
+  family: feature
+  title: Graph.subgraph
+  files: [taskgraph/graph.py]
+  prompt: >
+    Add a method subgraph(names) to Graph in taskgraph/graph.py. It returns a
+    new Graph holding only the named nodes, with only the edges that run
+    between them; an edge to a node left out is dropped rather than leaving
+    a dangling reference. A name that is not in the graph is a GraphError.
+    The original graph is not modified.
+  acceptance: |
+    import pytest
+
+    from taskgraph.graph import Graph, GraphError
+
+    def _g():
+        return Graph.from_edges({"a": [], "b": ["a"], "c": ["b"], "d": ["c"]})
+
+    def test_only_the_named_nodes_remain():
+        assert _g().subgraph(["a", "b"]).nodes == ["a", "b"]
+
+    def test_edges_to_nodes_left_out_are_dropped():
+        out = _g().subgraph(["b", "c"])
+        assert out.edges == {"b": set(), "c": {"b"}}
+
+    def test_the_subgraph_can_be_levelled():
+        assert _g().subgraph(["a", "b", "c"]).levels() == [["a"], ["b"], ["c"]]
+
+    def test_an_unknown_name_is_refused():
+        with pytest.raises(GraphError):
+            _g().subgraph(["a", "ghost"])
+
+    def test_the_original_is_untouched():
+        graph = _g()
+        graph.subgraph(["a"])
+        assert graph.nodes == ["a", "b", "c", "d"]
+
+- id: beta-feat-04
+  repo: beta
+  family: feature
+  title: worker utilisation
+  files: [taskgraph/schedule.py]
+  prompt: >
+    Add a property utilisation to Schedule in taskgraph/schedule.py. It is
+    the fraction of the available worker time that is actually spent
+    building: the total build time divided by workers multiplied by the
+    makespan. A schedule with nothing in it, or whose makespan is zero, has
+    a utilisation of 0.0 rather than raising.
+  acceptance: |
+    import math
+
+    from taskgraph.graph import Graph
+    from taskgraph.schedule import Schedule, schedule
+
+    def test_one_worker_with_no_gaps_is_fully_used():
+        graph = Graph.from_edges({"a": [], "b": []})
+        assert math.isclose(schedule(graph, {"a": 2.0, "b": 3.0}, workers=1).utilisation, 1.0)
+
+    def test_an_idle_worker_halves_it():
+        graph = Graph.from_edges({"a": []})
+        assert math.isclose(schedule(graph, {"a": 4.0}, workers=2).utilisation, 0.5)
+
+    def test_a_dependency_chain_leaves_workers_idle():
+        graph = Graph.from_edges({"a": [], "b": ["a"]})
+        out = schedule(graph, {"a": 1.0, "b": 1.0}, workers=2)
+        assert math.isclose(out.utilisation, 0.5)
+
+    def test_an_empty_schedule_is_zero():
+        assert Schedule([], 2).utilisation == 0.0
+
+    def test_zero_length_builds_are_zero():
+        graph = Graph.from_edges({"a": []})
+        assert schedule(graph, {"a": 0.0}, workers=1).utilisation == 0.0
+
+- id: beta-feat-05
+  repo: beta
+  family: feature
+  title: pinned versions
+  files: [taskgraph/resolve.py]
+  prompt: >
+    Give resolve in taskgraph/resolve.py a keyword argument pins, a mapping
+    of package name to an exact version string, defaulting to None so every
+    existing caller is unaffected. A pinned package resolves to exactly that
+    version. If a gathered constraint rules the pin out, that is a
+    ResolutionError naming the package, the pin and the constraint that
+    conflicts. A pin for a package that is never required is ignored.
+  acceptance: |
+    import pytest
+
+    from taskgraph.registry import Registry
+    from taskgraph.resolve import ResolutionError, resolve
+    from taskgraph.spec import parse_requirement as req
+
+    def _r():
+        return Registry.from_rows([
+            ("app", "1.0.0", ["core>=1.1.0"]),
+            ("core", "1.1.0", []), ("core", "1.2.0", []), ("core", "1.3.0", []),
+        ])
+
+    def test_a_pin_overrides_the_highest_choice():
+        out = resolve(_r(), [req("app")], pins={"core": "1.2.0"})
+        assert out.version_of("core") == "1.2.0"
+
+    def test_without_pins_nothing_changes():
+        assert resolve(_r(), [req("app")]).version_of("core") == "1.3.0"
+
+    def test_a_pin_that_conflicts_is_refused():
+        with pytest.raises(ResolutionError) as caught:
+            resolve(_r(), [req("app")], pins={"core": "1.0.0"})
+        assert "core" in str(caught.value)
+
+    def test_a_pin_for_an_unused_package_is_ignored():
+        out = resolve(_r(), [req("core>=1.1.0")], pins={"nothing": "9.9.9"})
+        assert "nothing" not in out.names
+
+- id: beta-feat-06
+  repo: beta
+  family: feature
+  title: pre-release versions
+  files: [taskgraph/spec.py]
+  prompt: >
+    Let a version carry a pre-release suffix in taskgraph/spec.py, written
+    as "1.2.3-rc1": a hyphen then one or more characters. A pre-release
+    sorts below the plain release of the same numbers, and two pre-releases
+    of the same numbers sort by their suffix as text. str() round-trips the
+    suffix. Plain versions keep comparing exactly as they do now, and a
+    constraint written without a suffix keeps its current meaning.
+  acceptance: |
+    from taskgraph.spec import parse_constraint as c
+    from taskgraph.spec import parse_version as v
+
+    def test_a_pre_release_parses_and_round_trips():
+        assert str(v("1.2.3-rc1")) == "1.2.3-rc1"
+
+    def test_a_pre_release_is_below_its_release():
+        assert v("1.2.3-rc1") < v("1.2.3")
+
+    def test_pre_releases_of_one_version_sort_by_suffix():
+        assert v("1.2.3-rc1") < v("1.2.3-rc2")
+        assert v("1.2.3-alpha") < v("1.2.3-beta")
+
+    def test_the_numbers_still_come_first():
+        assert v("1.3.0-rc1") > v("1.2.9")
+
+    def test_plain_versions_are_unchanged():
+        assert v("1.10.0") > v("1.9.0")
+        assert str(v("1.2.3")) == "1.2.3"
+
+    def test_a_plain_constraint_still_works():
+        assert c(">=1.2.0").allows(v("1.2.0")) is True
+
+- id: beta-feat-07
+  repo: beta
+  family: feature
+  title: roots and leaves
+  files: [taskgraph/graph.py]
+  prompt: >
+    Add two methods to Graph in taskgraph/graph.py. roots() returns the
+    nodes that depend on nothing, and leaves() returns the nodes that
+    nothing depends on. Both come back sorted. In a graph of one node with
+    no edges, that node is both a root and a leaf. An empty graph has
+    neither.
+  acceptance: |
+    from taskgraph.graph import Graph
+
+    def _g():
+        return Graph.from_edges({"a": [], "b": [], "c": ["a", "b"], "d": ["c"]})
+
+    def test_roots_depend_on_nothing():
+        assert _g().roots() == ["a", "b"]
+
+    def test_leaves_have_no_dependents():
+        assert _g().leaves() == ["d"]
+
+    def test_both_are_sorted():
+        graph = Graph.from_edges({"z": [], "a": [], "m": ["z", "a"]})
+        assert graph.roots() == ["a", "z"]
+
+    def test_a_lone_node_is_both():
+        graph = Graph.from_edges({"only": []})
+        assert graph.roots() == ["only"]
+        assert graph.leaves() == ["only"]
+
+    def test_an_empty_graph_has_neither():
+        assert Graph.from_edges({}).roots() == []
+        assert Graph.from_edges({}).leaves() == []
+
+- id: beta-feat-08
+  repo: beta
+  family: feature
+  title: a Graphviz rendering
+  files: [taskgraph/report.py]
+  prompt: >
+    Add a function dot_lines(graph) to taskgraph/report.py. It returns the
+    lines of a Graphviz digraph: "digraph deps {" first, then one indented
+    edge line per dependency written as "    \"a\" -> \"b\";" meaning a
+    depends on b, then "}" last. Edges are sorted by the depending node then
+    the dependency. A node with no edges still appears, as its own indented
+    line "    \"a\";". An empty graph gives just the two braces.
+  acceptance: |
+    from taskgraph.graph import Graph
+    from taskgraph.report import dot_lines
+
+    def test_the_wrapper_lines():
+        lines = dot_lines(Graph.from_edges({"a": []}))
+        assert lines[0] == "digraph deps {"
+        assert lines[-1] == "}"
+
+    def test_an_edge_points_from_dependent_to_dependency():
+        lines = dot_lines(Graph.from_edges({"a": [], "b": ["a"]}))
+        assert '    "b" -> "a";' in lines
+
+    def test_edges_are_sorted():
+        graph = Graph.from_edges({"a": [], "z": ["a"], "m": ["a"]})
+        edges = [line for line in dot_lines(graph) if "->" in line]
+        assert edges == ['    "m" -> "a";', '    "z" -> "a";']
+
+    def test_a_node_with_no_edges_still_appears():
+        assert '    "a";' in dot_lines(Graph.from_edges({"a": []}))
+
+    def test_an_empty_graph_is_just_the_braces():
+        assert dot_lines(Graph.from_edges({})) == ["digraph deps {", "}"]

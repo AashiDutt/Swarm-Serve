@@ -1,0 +1,624 @@
+# multi_file_bug: one logical mistake spread across two files, each of which
+# looks locally consistent. Fixing one file alone leaves the acceptance test
+# failing, which is what makes these different from local_bug.
+
+- id: alpha-mf-01
+  repo: alpha
+  family: multi_file_bug
+  title: dates are read in the wrong format
+  files: [tabby/schema.py, tabby/csvio.py]
+  prompt: >
+    A CSV column of ISO dates such as 2021-03-01 is being inferred as str
+    instead of date, and written back out as 01/03/2021. tabby's date format
+    is ISO 8601, both on the way in and on the way out. Two files are
+    involved. Find and fix the bug.
+  breaks:
+    - file: tabby/schema.py
+      old: 'DATE_FORMAT = "%Y-%m-%d"'
+      new: 'DATE_FORMAT = "%d/%m/%Y"'
+    - file: tabby/csvio.py
+      old: "        return value.isoformat()"
+      new: '        return value.strftime("%d/%m/%Y")'
+  acceptance: |
+    import datetime as dt
+
+    from tabby.csvio import read_csv_text, write_csv_text
+    from tabby.schema import coerce, infer_type
+
+    CSV = "when\n2021-03-01\n2019-07-04\n"
+
+    def test_iso_dates_are_inferred_as_dates():
+        assert infer_type(["2021-03-01", "2019-07-04"]) == "date"
+
+    def test_iso_dates_coerce():
+        assert coerce("2021-03-01", "date") == dt.date(2021, 3, 1)
+
+    def test_dates_are_written_back_as_iso():
+        table = read_csv_text(CSV)
+        assert table.schema["when"] == "date"
+        assert "2021-03-01" in write_csv_text(table)
+
+- id: alpha-mf-02
+  repo: alpha
+  family: multi_file_bug
+  title: a selected column loses its type
+  files: [tabby/table.py, tabby/aggregate.py]
+  prompt: >
+    After Table.select, the resulting table has an empty schema, and a
+    group-by over that result reports its grouping column as int whatever it
+    really is. select must carry the types of the columns it keeps, and
+    aggregate must not invent a type for a column it cannot find. Two files
+    are involved. Find and fix the bug.
+  breaks:
+    - file: tabby/table.py
+      old: "        return Table(wanted, rows, {n: self.schema[n] for n in wanted if n in self.schema})"
+      new: "        return Table(wanted, rows, {})"
+    - file: tabby/aggregate.py
+      old: '    schema = {k: table.schema.get(k, "str") for k in keys}'
+      new: '    schema = {k: table.schema.get(k, "int") for k in keys}'
+  acceptance: |
+    from tabby.aggregate import aggregate
+    from tabby.table import Table
+
+    def _t():
+        return Table.build(
+            ["team", "score", "note"],
+            [{"team": "red", "score": 1, "note": "x"}],
+            {"team": "str", "score": "int", "note": "str"},
+        )
+
+    def test_select_keeps_the_types_of_the_columns_it_keeps():
+        out = _t().select(["team", "score"])
+        assert out.schema == {"team": "str", "score": "int"}
+
+    def test_a_group_by_over_a_selection_keeps_the_key_type():
+        out = aggregate(_t().select(["team", "score"]), ["team"], [("sum", "score", "s")])
+        assert out.schema["team"] == "str"
+
+    def test_an_unknown_column_type_is_not_invented_as_int():
+        bare = Table.build(["g", "v"], [{"g": "a", "v": 1}], {})
+        assert aggregate(bare, ["g"], [("count", "v", "n")]).schema["g"] == "str"
+
+- id: alpha-mf-03
+  repo: alpha
+  family: multi_file_bug
+  title: a dash is a value on the way in and a null on the way out
+  files: [tabby/schema.py, tabby/csvio.py]
+  prompt: >
+    A CSV cell containing a single dash is being read as the string "-"
+    rather than as a missing value, and a missing value is being written out
+    as a dash rather than as an empty cell. A dash means "no value" on the
+    way in, and a missing value is written as an empty cell. Two files are
+    involved. Find and fix the bug.
+  breaks:
+    - file: tabby/schema.py
+      old: 'NULL_WORDS = frozenset({"", "na", "n/a", "null", "none", "nil", "-"})'
+      new: 'NULL_WORDS = frozenset({"", "na", "n/a", "null", "none", "nil"})'
+    - file: tabby/csvio.py
+      old: '        return ""'
+      new: '        return "-"'
+  acceptance: |
+    from tabby.csvio import read_csv_text, write_csv_text
+    from tabby.schema import is_null
+
+    def test_a_dash_means_no_value():
+        assert is_null("-") is True
+        assert is_null(" - ") is True
+
+    def test_a_dash_in_a_csv_reads_as_none():
+        table = read_csv_text("note\nhello\n-\n")
+        assert table.column("note") == ["hello", None]
+
+    def test_a_missing_value_is_not_written_back_as_a_dash():
+        table = read_csv_text("note\nhello\n-\n")
+        written = write_csv_text(table)
+        assert "-" not in written
+        # And it still reads back as missing rather than as a value.
+        assert read_csv_text(written).column("note") == ["hello", None]
+
+- id: alpha-mf-04
+  repo: alpha
+  family: multi_file_bug
+  title: descending sorts come back ascending
+  files: [tabby/table.py, tabby/query.py]
+  prompt: >
+    Sorting descending gives the same order as ascending, both through
+    Table.order_by directly and through a query ending in "order by x desc".
+    Two files are involved. Find and fix the bug.
+  breaks:
+    - file: tabby/table.py
+      old: "        present.sort(key=lambda row: row[name], reverse=descending)"
+      new: "        present.sort(key=lambda row: row[name])"
+    - file: tabby/query.py
+      old: "        result = result.order_by(order[0], order[1])"
+      new: "        result = result.order_by(order[0], False)"
+  acceptance: |
+    from tabby.query import run_query
+    from tabby.table import Table
+
+    def _t():
+        return Table.build(
+            ["n", "v"],
+            [{"n": "a", "v": 1}, {"n": "b", "v": 3}, {"n": "c", "v": 2}],
+            {"n": "str", "v": "int"},
+        )
+
+    def test_order_by_descending():
+        assert _t().order_by("v", descending=True).column("v") == [3, 2, 1]
+
+    def test_order_by_ascending_is_unchanged():
+        assert _t().order_by("v").column("v") == [1, 2, 3]
+
+    def test_a_query_can_sort_descending():
+        assert run_query(_t(), "select n, v order by v desc").column("n") == ["b", "c", "a"]
+
+    def test_nulls_still_come_last_descending():
+        t = Table.build(["v"], [{"v": 1}, {"v": None}, {"v": 2}], {"v": "int"})
+        assert t.order_by("v", descending=True).column("v") == [2, 1, None]
+
+- id: alpha-mf-05
+  repo: alpha
+  family: multi_file_bug
+  title: integers are kept as text
+  files: [tabby/schema.py, tabby/query.py]
+  prompt: >
+    An int column is coming back as strings: coerce("7", "int") returns the
+    string "7". Equality in a query still appears to work, because the query
+    layer is comparing both sides as text, which hides the problem and
+    breaks every ordering and arithmetic use of the column. Two files are
+    involved. Find and fix the bug.
+  breaks:
+    - file: tabby/schema.py
+      old: "        return int(text)"
+      new: "        return text"
+    - file: tabby/query.py
+      old: "        return bool(cell == wanted)"
+      new: "        return bool(str(cell) == str(wanted))"
+  acceptance: |
+    from tabby.csvio import read_csv_text
+    from tabby.query import run_query
+    from tabby.schema import coerce
+
+    def test_an_int_column_holds_ints():
+        value = coerce("7", "int")
+        assert value == 7
+        assert isinstance(value, int)
+
+    def test_ints_from_a_csv_are_ints():
+        table = read_csv_text("v\n7\n10\n")
+        assert table.column("v") == [7, 10]
+        assert all(isinstance(x, int) for x in table.column("v"))
+
+    def test_int_columns_sort_numerically():
+        table = read_csv_text("v\n9\n10\n2\n")
+        assert table.order_by("v").column("v") == [2, 9, 10]
+
+    def test_equality_compares_values_not_their_text():
+        table = read_csv_text("v\n7\n")
+        assert len(run_query(table, "select v where v == 7")) == 1
+        assert len(run_query(table, "select v where v == 07")) == 1
+
+- id: alpha-mf-06
+  repo: alpha
+  family: multi_file_bug
+  title: two aggregates silently share one column
+  files: [tabby/query.py, tabby/aggregate.py]
+  prompt: >
+    The query "group by team agg sum(score), max(score)" is returning one
+    column instead of two, and an aggregate whose alias is the same as a
+    grouping column is accepted instead of refused. A default alias must
+    name the aggregate and its column, and a collision must be an error.
+    Two files are involved. Find and fix the bug.
+  breaks:
+    - file: tabby/query.py
+      old: '        alias = f"{function}_{column}"'
+      new: "        alias = function"
+    - file: tabby/aggregate.py
+      old: "    clash = set(aliases) & set(keys)"
+      new: "    clash = set()"
+  acceptance: |
+    import pytest
+
+    from tabby.aggregate import AggregateError, aggregate
+    from tabby.query import run_query
+    from tabby.table import Table
+
+    def _t():
+        return Table.build(
+            ["team", "score"],
+            [{"team": "red", "score": 1}, {"team": "red", "score": 5}],
+            {"team": "str", "score": "int"},
+        )
+
+    def test_default_aliases_name_the_aggregate_and_its_column():
+        out = run_query(_t(), "group by team agg sum(score), max(score)")
+        assert "sum_score" in out.columns
+        assert "max_score" in out.columns
+        assert len(out.columns) == 3
+
+    def test_an_alias_colliding_with_a_grouping_column_is_refused():
+        with pytest.raises(AggregateError, match="collides"):
+            aggregate(_t(), ["team"], [("sum", "score", "team")])
+
+    def test_an_explicit_alias_still_wins():
+        out = run_query(_t(), "group by team agg sum(score) as total")
+        assert "total" in out.columns
+
+- id: alpha-mf-07
+  repo: alpha
+  family: multi_file_bug
+  title: the filter is inverted and the query layer hides it
+  files: [tabby/table.py, tabby/query.py]
+  prompt: >
+    Table.where is returning the rows that do not match its predicate. The
+    query layer compensates by negating its own condition, so queries look
+    correct while Table.where is unusable on its own and any query with
+    "or" in it is wrong. Fix it where it belongs rather than where it is
+    masked. Two files are involved.
+  breaks:
+    - file: tabby/table.py
+      old: "        return replace(self, rows=tuple(row for row in self.rows if predicate(row)))"
+      new: "        return replace(self, rows=tuple(row for row in self.rows if not predicate(row)))"
+    - file: tabby/query.py
+      old: "    return lambda row: any(all(term(row) for term in group) for group in or_groups)"
+      new: "    return lambda row: not any(all(term(row) for term in group) for group in or_groups)"
+  acceptance: |
+    from tabby.query import run_query
+    from tabby.table import Table
+
+    def _t():
+        return Table.build(
+            ["n", "v"],
+            [{"n": "a", "v": 1}, {"n": "b", "v": 2}, {"n": "c", "v": 3}],
+            {"n": "str", "v": "int"},
+        )
+
+    def test_where_keeps_the_rows_that_match():
+        out = _t().where(lambda row: row["v"] > 1)
+        assert out.column("n") == ["b", "c"]
+
+    def test_a_query_filters_correctly():
+        assert run_query(_t(), "select n where v > 1").column("n") == ["b", "c"]
+
+    def test_or_in_a_query_is_a_union_not_a_complement():
+        out = run_query(_t(), 'select n where v == 1 or v == 3')
+        assert sorted(out.column("n")) == ["a", "c"]
+
+- id: alpha-mf-08
+  repo: alpha
+  family: multi_file_bug
+  title: limit is off by one in the query layer
+  files: [tabby/table.py, tabby/query.py]
+  prompt: >
+    A query ending in "limit 3" returns two rows, and "limit 0" returns
+    every row but the last. Table.limit has also stopped refusing a negative
+    limit. Two files are involved. Find and fix the bug.
+  breaks:
+    - file: tabby/table.py
+      old: "            raise ValueError(\"limit cannot be negative\")"
+      new: "            pass"
+    - file: tabby/query.py
+      old: "            cap = int(tokens.pop(0))"
+      new: "            cap = int(tokens.pop(0)) - 1"
+  acceptance: |
+    import pytest
+
+    from tabby.query import run_query
+    from tabby.table import Table
+
+    def _t():
+        return Table.build(["v"], [{"v": i} for i in range(5)], {"v": "int"})
+
+    @pytest.mark.parametrize("n", [0, 1, 3, 5])
+    def test_a_query_limit_returns_exactly_n(n):
+        assert len(run_query(_t(), f"select v limit {n}")) == n
+
+    def test_a_negative_limit_is_refused():
+        with pytest.raises(ValueError):
+            _t().limit(-1)
+
+    def test_table_limit_is_unchanged():
+        assert len(_t().limit(2)) == 2
+
+- id: beta-mf-01
+  repo: beta
+  family: multi_file_bug
+  title: build times are lost and then guessed
+  files: [taskgraph/registry.py, taskgraph/schedule.py]
+  prompt: >
+    Every release reports a build time of 1 second whatever the registry was
+    given, and the scheduler charges 1 second for a package it has no
+    duration for instead of nothing. A release must keep the build time it
+    was given, and a package with no duration counts as zero. Two files are
+    involved. Find and fix the bug.
+  breaks:
+    - file: taskgraph/registry.py
+      old: "            float(build_seconds),"
+      new: "            1.0,"
+    - file: taskgraph/schedule.py
+      old: '        length = float(durations.get(name, 0.0))'
+      new: '        length = float(durations.get(name, 1.0))'
+  acceptance: |
+    from taskgraph.graph import Graph
+    from taskgraph.registry import Registry
+    from taskgraph.schedule import schedule
+
+    def test_a_release_keeps_its_build_time():
+        registry = Registry.from_rows([("a", "1.0.0", [], 7.5)])
+        assert registry.versions("a")[0].build_seconds == 7.5
+
+    def test_add_keeps_its_build_time():
+        registry = Registry()
+        assert registry.add("b", "1.0.0", [], 3.25).build_seconds == 3.25
+
+    def test_a_package_with_no_duration_costs_nothing():
+        graph = Graph.from_edges({"a": [], "b": ["a"]})
+        assert schedule(graph, {"a": 2.0}, workers=1).makespan == 2.0
+
+- id: beta-mf-02
+  repo: beta
+  family: multi_file_bug
+  title: only one requirer is remembered and reported
+  files: [taskgraph/resolve.py, taskgraph/report.py]
+  prompt: >
+    When several packages require the same dependency, requirers_of returns
+    only the last of them, and the report prints only the first of whatever
+    it is given. Every requirer must be kept and every one printed. Two
+    files are involved. Find and fix the bug.
+  breaks:
+    - file: taskgraph/resolve.py
+      old: "        return [who for who, _c in self.demands.get(name, [])]"
+      new: "        return [who for who, _c in self.demands.get(name, [])][-1:]"
+    - file: taskgraph/report.py
+      old: "        who = f\"  (for {', '.join(requirers)})\" if requirers else \"\""
+      new: "        who = f\"  (for {requirers[0]})\" if requirers else \"\""
+  acceptance: |
+    from taskgraph.registry import Registry
+    from taskgraph.report import resolution_lines
+    from taskgraph.resolve import resolve
+    from taskgraph.spec import parse_requirement as req
+
+    def _r():
+        return Registry.from_rows([
+            ("a", "1.0.0", ["shared>=1.0.0"]),
+            ("b", "1.0.0", ["shared>=1.0.0"]),
+            ("shared", "1.0.0", []),
+        ])
+
+    def test_every_requirer_is_remembered():
+        out = resolve(_r(), [req("a"), req("b")])
+        requirers = out.requirers_of("shared")
+        assert len(requirers) == 2
+        assert any("a 1.0.0" in w for w in requirers)
+        assert any("b 1.0.0" in w for w in requirers)
+
+    def test_every_requirer_is_printed():
+        lines = resolution_lines(resolve(_r(), [req("a"), req("b")]))
+        shared = next(line for line in lines if line.startswith("shared"))
+        assert "a 1.0.0" in shared
+        assert "b 1.0.0" in shared
+
+- id: beta-mf-03
+  repo: beta
+  family: multi_file_bug
+  title: cycles are no longer refused anywhere
+  files: [taskgraph/graph.py, taskgraph/schedule.py]
+  prompt: >
+    A cyclic dependency graph no longer raises GraphError. Graph.levels
+    recurses until Python gives up, and schedule reports that nothing is
+    ready rather than naming the cycle. Both layers must refuse a cycle, and
+    the error must name the packages in it. Two files are involved. Find and
+    fix the bug.
+  breaks:
+    - file: taskgraph/graph.py
+      old: "        if (cycle := self.find_cycle()) is not None:"
+      new: "        if False:"
+    - file: taskgraph/schedule.py
+      old: "    graph.levels()                       # raises on a cycle, with the cycle named"
+      new: "    pass                                 # cycle check removed"
+  acceptance: |
+    import pytest
+
+    from taskgraph.graph import Graph, GraphError
+    from taskgraph.schedule import schedule
+
+    def _cyclic():
+        return Graph.from_edges({"a": ["c"], "b": ["a"], "c": ["b"]})
+
+    def test_levels_refuses_a_cycle_and_names_it():
+        with pytest.raises(GraphError) as caught:
+            _cyclic().levels()
+        message = str(caught.value)
+        assert "cycle" in message
+        for node in ("a", "b", "c"):
+            assert node in message
+
+    def test_scheduling_refuses_a_cycle():
+        with pytest.raises(GraphError, match="cycle"):
+            schedule(_cyclic(), {n: 1.0 for n in "abc"}, workers=1)
+
+    def test_an_acyclic_graph_still_works():
+        graph = Graph.from_edges({"a": [], "b": ["a"]})
+        assert graph.levels() == [["a"], ["b"]]
+        assert schedule(graph, {"a": 1.0, "b": 1.0}, workers=1).makespan == 2.0
+
+- id: beta-mf-04
+  repo: beta
+  family: multi_file_bug
+  title: a lower bound excludes itself and constraints stop combining
+  files: [taskgraph/spec.py, taskgraph/resolve.py]
+  prompt: >
+    The constraint >=1.2.0 is rejecting version 1.2.0, and the resolver is
+    accepting a version that satisfies any one of the gathered constraints
+    rather than all of them. Two files are involved. Find and fix the bug.
+  breaks:
+    - file: taskgraph/spec.py
+      old: "        if self.operator == \">=\":\n            return version >= self.version"
+      new: "        if self.operator == \">=\":\n            return version > self.version"
+    - file: taskgraph/resolve.py
+      old: "        if all(c.allows(release.version) for _w, c in constraints):"
+      new: "        if any(c.allows(release.version) for _w, c in constraints):"
+  acceptance: |
+    import pytest
+
+    from taskgraph.registry import Registry
+    from taskgraph.resolve import ResolutionError, resolve
+    from taskgraph.spec import parse_constraint as c
+    from taskgraph.spec import parse_requirement as req
+    from taskgraph.spec import parse_version as v
+
+    def test_a_lower_bound_includes_itself():
+        assert c(">=1.2.0").allows(v("1.2.0")) is True
+        assert c(">=1.2.0").allows(v("1.1.9")) is False
+
+    def test_a_strict_lower_bound_still_excludes_itself():
+        assert c(">1.2.0").allows(v("1.2.0")) is False
+
+    def test_every_constraint_must_hold_not_just_one():
+        registry = Registry.from_rows([
+            ("a", "1.0.0", ["c>=2.0.0"]),
+            ("b", "1.0.0", ["c<2.0.0"]),
+            ("c", "1.0.0", []),
+            ("c", "2.0.0", []),
+        ])
+        with pytest.raises(ResolutionError):
+            resolve(registry, [req("a"), req("b")])
+
+    def test_a_satisfiable_pair_still_resolves():
+        registry = Registry.from_rows([
+            ("a", "1.0.0", ["c>=1.0.0"]),
+            ("b", "1.0.0", ["c<2.0.0"]),
+            ("c", "1.0.0", []),
+            ("c", "2.0.0", []),
+        ])
+        assert resolve(registry, [req("a"), req("b")]).version_of("c") == "1.0.0"
+
+- id: beta-mf-05
+  repo: beta
+  family: multi_file_bug
+  title: dependencies are dropped from the graph and ignored by the scheduler
+  files: [taskgraph/graph.py, taskgraph/schedule.py]
+  prompt: >
+    A graph built from a resolution has no edges at all, so everything lands
+    on level 0, and the scheduler starts a package without waiting for what
+    it depends on. Two files are involved. Find and fix the bug.
+  breaks:
+    - file: taskgraph/graph.py
+      old: "            name: {r.name for r in release.requires if r.name in resolution.chosen}"
+      new: "            name: set()"
+    - file: taskgraph/schedule.py
+      old: "            [free_at[worker]] + [finished[dep] for dep in graph.edges[name]], default=0.0"
+      new: "            [free_at[worker]], default=0.0"
+  acceptance: |
+    from taskgraph.graph import Graph
+    from taskgraph.registry import Registry
+    from taskgraph.resolve import resolve
+    from taskgraph.schedule import schedule
+    from taskgraph.spec import parse_requirement as req
+
+    def test_a_resolution_graph_has_the_edges_of_the_resolution():
+        registry = Registry.from_rows([
+            ("app", "1.0.0", ["core>=1.0.0"]),
+            ("core", "1.0.0", []),
+        ])
+        graph = Graph.from_resolution(resolve(registry, [req("app")]))
+        assert graph.edges["app"] == {"core"}
+        assert graph.levels() == [["core"], ["app"]]
+
+    def test_a_dependent_waits_for_its_dependency():
+        graph = Graph.from_edges({"base": [], "x": ["base"]})
+        out = schedule(graph, {"base": 4.0, "x": 1.0}, workers=4)
+        assert out.slot_of("x").start == 4.0
+        assert out.makespan == 5.0
+
+    def test_independent_work_still_runs_in_parallel():
+        graph = Graph.from_edges({"a": [], "b": []})
+        assert schedule(graph, {"a": 2.0, "b": 2.0}, workers=2).makespan == 2.0
+
+- id: beta-mf-06
+  repo: beta
+  family: multi_file_bug
+  title: the first choice sticks and equality admits anything newer
+  files: [taskgraph/resolve.py, taskgraph/spec.py]
+  prompt: >
+    The resolver keeps its first choice for a package even when a later
+    requirement rules that version out, and ==1.0.0 is accepting 1.1.0. Two
+    files are involved. Find and fix the bug.
+  breaks:
+    - file: taskgraph/resolve.py
+      old: "        if already is not None and requirement.constraint.allows(already.version):"
+      new: "        if already is not None:"
+    - file: taskgraph/spec.py
+      old: "        if self.operator == \"==\":\n            return version == self.version"
+      new: "        if self.operator == \"==\":\n            return version >= self.version"
+  acceptance: |
+    import pytest
+
+    from taskgraph.registry import Registry
+    from taskgraph.resolve import ResolutionError, resolve
+    from taskgraph.spec import parse_constraint as c
+    from taskgraph.spec import parse_requirement as req
+    from taskgraph.spec import parse_version as v
+
+    def test_equality_means_exactly_that_version():
+        assert c("==1.0.0").allows(v("1.0.0")) is True
+        assert c("==1.0.0").allows(v("1.1.0")) is False
+        assert c("==1.0.0").allows(v("0.9.0")) is False
+
+    def test_a_later_requirement_can_narrow_an_earlier_choice():
+        registry = Registry.from_rows([
+            ("a", "1.0.0", ["c"]),
+            ("b", "1.0.0", ["c<2.0.0"]),
+            ("c", "1.0.0", []),
+            ("c", "2.0.0", []),
+        ])
+        assert resolve(registry, [req("a"), req("b")]).version_of("c") == "1.0.0"
+
+    def test_an_impossible_pair_is_still_refused():
+        registry = Registry.from_rows([
+            ("a", "1.0.0", ["c==2.0.0"]),
+            ("b", "1.0.0", ["c==1.0.0"]),
+            ("c", "1.0.0", []),
+            ("c", "2.0.0", []),
+        ])
+        with pytest.raises(ResolutionError):
+            resolve(registry, [req("a"), req("b")])
+
+- id: beta-mf-07
+  repo: beta
+  family: multi_file_bug
+  title: the build order is alphabetical and workers overlap
+  files: [taskgraph/graph.py, taskgraph/schedule.py]
+  prompt: >
+    Graph.build_order is returning the packages in alphabetical order rather
+    than in an order that respects the dependencies, and one worker is being
+    given two builds that overlap in time. Two files are involved. Find and
+    fix the bug.
+  breaks:
+    - file: taskgraph/graph.py
+      old: "        return [node for level in self.levels() for node in level]"
+      new: "        return sorted(self.edges)"
+    - file: taskgraph/schedule.py
+      old: "        free_at[worker] = earliest + length"
+      new: "        free_at[worker] = earliest"
+  acceptance: |
+    from taskgraph.graph import Graph
+    from taskgraph.schedule import schedule
+
+    def test_the_build_order_respects_every_edge():
+        graph = Graph.from_edges({"zebra": [], "apple": ["zebra"]})
+        assert graph.build_order() == ["zebra", "apple"]
+
+    def test_no_worker_runs_two_builds_at_once():
+        graph = Graph.from_edges({n: [] for n in "abcd"})
+        out = schedule(graph, {"a": 3.0, "b": 1.0, "c": 2.0, "d": 1.0}, workers=2)
+        for worker in range(2):
+            slots = sorted(
+                (s for s in out.slots if s.worker == worker), key=lambda s: s.start
+            )
+            for earlier, later in zip(slots, slots[1:]):
+                assert earlier.finish <= later.start
+
+    def test_one_worker_takes_the_sum_of_the_build_times():
+        graph = Graph.from_edges({"a": [], "b": []})
+        assert schedule(graph, {"a": 2.0, "b": 3.0}, workers=1).makespan == 5.0

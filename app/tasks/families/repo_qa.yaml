@@ -1,0 +1,171 @@
+# repo_qa: a question about the code, graded by structured exact match.
+# No acceptance test and no break: the answer is fixed and compared directly.
+
+- id: alpha-qa-01
+  repo: alpha
+  family: repo_qa
+  title: null spellings
+  files: [tabby/schema.py]
+  prompt: >
+    List every spelling that tabby treats as "no value" in a CSV cell.
+    Answer as a comma-separated list of the bare words, lowercase, with no
+    explanation.
+  answer_kind: set
+  answer: ["", "na", "n/a", "null", "none", "nil", "-"]
+
+- id: alpha-qa-02
+  repo: alpha
+  family: repo_qa
+  title: the inferable types
+  files: [tabby/schema.py]
+  prompt: >
+    Name every type infer_type can return, in the order tabby tries them.
+    Answer as a comma-separated list, nothing else.
+  answer_kind: list
+  answer: ["int", "float", "bool", "date", "str"]
+
+- id: alpha-qa-03
+  repo: alpha
+  family: repo_qa
+  title: which aggregate counts nulls
+  files: [tabby/aggregate.py]
+  prompt: >
+    One of tabby's aggregates counts rows whose value is null; the rest skip
+    them. Which one? Answer with its name alone.
+  answer_kind: string
+  answer: count
+
+- id: alpha-qa-04
+  repo: alpha
+  family: repo_qa
+  title: an aggregate over nothing
+  files: [tabby/aggregate.py]
+  prompt: >
+    In tabby, what does sum() return for a group in which every value is
+    null? Answer with the single Python value, nothing else.
+  answer_kind: string
+  answer: None
+
+- id: alpha-qa-05
+  repo: alpha
+  family: repo_qa
+  title: a column of zeros and ones
+  files: [tabby/schema.py]
+  prompt: >
+    A CSV column contains only the values 0 and 1. What type does tabby
+    infer for it? Answer with the type name alone.
+  answer_kind: string
+  answer: int
+
+- id: alpha-qa-06
+  repo: alpha
+  family: repo_qa
+  title: where nulls sort
+  files: [tabby/table.py]
+  prompt: >
+    When Table.order_by sorts descending, do null values come first or last?
+    Answer with one word.
+  answer_kind: string
+  answer: last
+
+- id: alpha-qa-07
+  repo: alpha
+  family: repo_qa
+  title: how many comparisons
+  files: [tabby/query.py]
+  prompt: >
+    How many comparison operators can appear in the where clause of a tabby
+    query? Answer with the number alone.
+  answer_kind: int
+  answer: 7
+
+- id: alpha-qa-08
+  repo: alpha
+  family: repo_qa
+  title: which module raises QueryError
+  files: [tabby/query.py]
+  prompt: >
+    Which file defines QueryError? Answer with its path relative to the
+    repository root.
+  answer_kind: string
+  answer: tabby/query.py
+
+- id: beta-qa-01
+  repo: beta
+  family: repo_qa
+  title: the caret below one
+  files: [taskgraph/spec.py]
+  prompt: >
+    The constraint ^0.2.3 allows versions up to but not including which
+    version? Answer with the version alone.
+  answer_kind: string
+  answer: 0.3.0
+
+- id: beta-qa-02
+  repo: beta
+  family: repo_qa
+  title: which version the resolver prefers
+  files: [taskgraph/resolve.py]
+  prompt: >
+    Of the versions that satisfy every constraint gathered so far, which one
+    does the resolver choose? Answer with one word: highest or lowest.
+  answer_kind: string
+  answer: highest
+
+- id: beta-qa-03
+  repo: beta
+  family: repo_qa
+  title: the constraint operators
+  files: [taskgraph/spec.py]
+  prompt: >
+    List every operator that can begin a taskgraph constraint, including the
+    one that means "anything". Answer as a comma-separated list of the
+    operator symbols alone.
+  answer_kind: set
+  answer: ["==", "!=", ">=", "<=", ">", "<", "^", "~", "*"]
+
+- id: beta-qa-04
+  repo: beta
+  family: repo_qa
+  title: the level of a node with two depths
+  files: [taskgraph/graph.py]
+  prompt: >
+    A graph has a with no dependencies, b depending on a, c depending on b,
+    and d depending on both a and c. Which level does d sit at, counting
+    from 0? Answer with the number alone.
+  answer_kind: int
+  answer: 3
+
+- id: beta-qa-05
+  repo: beta
+  family: repo_qa
+  title: which ready build starts first
+  files: [taskgraph/schedule.py]
+  prompt: >
+    Of the builds that are ready at the same moment, which one does the
+    scheduler start first? Answer with one word describing it.
+  answer_kind: string
+  answer: longest
+
+- id: beta-qa-06
+  repo: beta
+  family: repo_qa
+  title: the critical path of a chain
+  files: [taskgraph/schedule.py]
+  prompt: >
+    Package a takes 1 second, b takes 2 and depends on a, c takes 3 and
+    depends on b. What is the length of the critical path in seconds?
+    Answer with the number alone.
+  answer_kind: float
+  answer: 6
+
+- id: beta-qa-07
+  repo: beta
+  family: repo_qa
+  title: which file defines GraphError
+  files: [taskgraph/graph.py]
+  prompt: >
+    Which file defines GraphError? Answer with its path relative to the
+    repository root.
+  answer_kind: string
+  answer: taskgraph/graph.py

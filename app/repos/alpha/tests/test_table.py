@@ -33,6 +33,14 @@ def test_select_keeps_order_and_schema():
     assert out.column("b") == ["x", "y", "z", "w"]
 
 
+def test_where_keeps_the_rows_that_match():
+    """Asserted by identity, not by count. Counting alone passed an inverted
+    filter: of four rows, two matched and two did not."""
+    out = _t().where(lambda row: row["a"] is not None and row["a"] > 1)
+    assert out.column("b") == ["x", "w"]
+    assert out.column("a") == [3, 2]
+
+
 def test_where_is_not_destructive():
     original = _t()
     out = original.where(lambda row: row["a"] is not None and row["a"] > 1)

@@ -1,0 +1,7 @@
+# SHA-256 of the task files. The acceptance tests live inside them, so a
+# change here is a change to how success is judged. Regenerate only on a
+# deliberate dataset change, and say so in the commit.
+dbc9d67e233449026fce0b6698696075cb655f77d9a3296631335adf71dee07d  feature.yaml
+c8596e8e6403201bd744a05ea753066b7dddb21ff2e5a2792f804f5cadbaf3aa  local_bug.yaml
+f66fd1153d472a2b2d74d530b3e3de3028d58cef03312a80a6b8c4bddda21c1a  multi_file_bug.yaml
+c19e7b39ff288c356925a511af3af9d224556408a568b9b814f5ecaf3f6809c3  repo_qa.yaml

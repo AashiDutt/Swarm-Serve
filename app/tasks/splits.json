@@ -1,0 +1,114 @@
+{
+  "note": "Fixed by family, once, before any optimization. Never filtered on observed success: dropping tasks the model fails would inflate every number downstream. Regenerating this file is a deliberate act, and tests/test_tasks.py fails if it drifts from the task set.",
+  "shape_per_family": {
+    "pilot": 2,
+    "calibration": 3,
+    "optimization": 4,
+    "validation": 3,
+    "held_out": 3
+  },
+  "splits": {
+    "pilot": [
+      "alpha-bug-01",
+      "alpha-feat-01",
+      "alpha-mf-01",
+      "alpha-qa-01",
+      "beta-bug-01",
+      "beta-feat-01",
+      "beta-mf-01",
+      "beta-qa-01"
+    ],
+    "calibration": [
+      "alpha-bug-02",
+      "alpha-bug-03",
+      "alpha-feat-02",
+      "alpha-mf-02",
+      "alpha-mf-03",
+      "alpha-qa-02",
+      "alpha-qa-03",
+      "beta-bug-02",
+      "beta-feat-02",
+      "beta-feat-03",
+      "beta-mf-02",
+      "beta-qa-02"
+    ],
+    "optimization": [
+      "alpha-bug-04",
+      "alpha-bug-05",
+      "alpha-feat-03",
+      "alpha-feat-04",
+      "alpha-mf-04",
+      "alpha-mf-05",
+      "alpha-qa-04",
+      "alpha-qa-05",
+      "beta-bug-03",
+      "beta-bug-04",
+      "beta-feat-04",
+      "beta-feat-05",
+      "beta-mf-03",
+      "beta-mf-04",
+      "beta-qa-03",
+      "beta-qa-04"
+    ],
+    "validation": [
+      "alpha-bug-06",
+      "alpha-feat-05",
+      "alpha-feat-06",
+      "alpha-mf-06",
+      "alpha-qa-06",
+      "beta-bug-05",
+      "beta-bug-06",
+      "beta-feat-06",
+      "beta-mf-05",
+      "beta-mf-06",
+      "beta-qa-05",
+      "beta-qa-06"
+    ],
+    "held_out": [
+      "alpha-bug-07",
+      "alpha-bug-08",
+      "alpha-feat-07",
+      "alpha-mf-07",
+      "alpha-mf-08",
+      "alpha-qa-07",
+      "alpha-qa-08",
+      "beta-bug-07",
+      "beta-feat-07",
+      "beta-feat-08",
+      "beta-mf-07",
+      "beta-qa-07"
+    ]
+  },
+  "families": {
+    "pilot": {
+      "repo_qa": 2,
+      "local_bug": 2,
+      "multi_file_bug": 2,
+      "feature": 2
+    },
+    "calibration": {
+      "repo_qa": 3,
+      "local_bug": 3,
+      "multi_file_bug": 3,
+      "feature": 3
+    },
+    "optimization": {
+      "repo_qa": 4,
+      "local_bug": 4,
+      "multi_file_bug": 4,
+      "feature": 4
+    },
+    "validation": {
+      "repo_qa": 3,
+      "local_bug": 3,
+      "multi_file_bug": 3,
+      "feature": 3
+    },
+    "held_out": {
+      "repo_qa": 3,
+      "local_bug": 3,
+      "multi_file_bug": 3,
+      "feature": 3
+    }
+  }
+}

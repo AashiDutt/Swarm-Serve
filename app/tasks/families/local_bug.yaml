@@ -1,0 +1,459 @@
+# local_bug: one wrong line in one file. The break is applied to a throwaway
+# copy; the checked-in repository is always pristine.
+
+- id: alpha-bug-01
+  repo: alpha
+  family: local_bug
+  title: infinity passes as a float
+  files: [tabby/schema.py]
+  prompt: >
+    A CSV column containing the single value "inf" is being inferred as
+    float, and tabby then treats it as a number. Infinity and NaN are not
+    values tabby supports: such a column should be inferred as str. Find and
+    fix the bug in tabby/schema.py.
+  breaks:
+    - file: tabby/schema.py
+      old: 'return value == value and value not in (float("inf"), float("-inf"))'
+      new: 'return value == value or value not in (float("inf"), float("-inf"))'
+  acceptance: |
+    from tabby.schema import infer_type
+
+    def test_infinity_is_not_a_float():
+        assert infer_type(["inf"]) == "str"
+        assert infer_type(["-inf"]) == "str"
+        assert infer_type(["Infinity"]) == "str"
+
+    def test_nan_is_not_a_float():
+        assert infer_type(["nan"]) == "str"
+
+    def test_real_floats_still_work():
+        assert infer_type(["1.5", "2"]) == "float"
+
+- id: alpha-bug-02
+  repo: alpha
+  family: local_bug
+  title: every column is inferred as str
+  files: [tabby/schema.py]
+  prompt: >
+    Type inference has stopped working: every column comes back as str, even
+    a column of plain integers. tabby is meant to try the narrowest type
+    first. Find and fix the bug in tabby/schema.py.
+  breaks:
+    - file: tabby/schema.py
+      old: "    for name in TYPE_ORDER:"
+      new: "    for name in reversed(TYPE_ORDER):"
+  acceptance: |
+    from tabby.schema import infer_type
+
+    def test_the_narrowest_type_wins():
+        assert infer_type(["1", "2"]) == "int"
+        assert infer_type(["1", "2.5"]) == "float"
+        assert infer_type(["yes", "no"]) == "bool"
+        assert infer_type(["2020-01-01"]) == "date"
+
+    def test_str_is_still_the_fallback():
+        assert infer_type(["1", "x"]) == "str"
+
+- id: alpha-bug-03
+  repo: alpha
+  family: local_bug
+  title: nulls sort first
+  files: [tabby/table.py]
+  prompt: >
+    Table.order_by is putting rows with a null value at the top instead of
+    the bottom. Nulls must come last, whichever direction the sort runs.
+    Find and fix the bug in tabby/table.py.
+  breaks:
+    - file: tabby/table.py
+      old: "        return replace(self, rows=tuple(present + absent))"
+      new: "        return replace(self, rows=tuple(absent + present))"
+  acceptance: |
+    from tabby.table import Table
+
+    def _t():
+        return Table.build(
+            ["a"], [{"a": 3}, {"a": None}, {"a": 1}], {"a": "int"}
+        )
+
+    def test_nulls_last_ascending():
+        assert _t().order_by("a").column("a") == [1, 3, None]
+
+    def test_nulls_last_descending():
+        assert _t().order_by("a", descending=True).column("a") == [3, 1, None]
+
+- id: alpha-bug-04
+  repo: alpha
+  family: local_bug
+  title: limit returns one row too many
+  files: [tabby/table.py]
+  prompt: >
+    A query ending in "limit 3" is coming back with four rows. Find and fix
+    the bug in tabby/table.py.
+  breaks:
+    - file: tabby/table.py
+      old: "        return replace(self, rows=self.rows[:n])"
+      new: "        return replace(self, rows=self.rows[:n + 1])"
+  acceptance: |
+    import pytest
+
+    from tabby.table import Table
+
+    def _t():
+        return Table.build(["a"], [{"a": i} for i in range(10)], {"a": "int"})
+
+    @pytest.mark.parametrize("n", [0, 1, 3, 9, 10])
+    def test_limit_returns_exactly_n(n):
+        assert len(_t().limit(n)) == n
+
+    def test_limit_above_the_row_count_returns_them_all():
+        assert len(_t().limit(99)) == 10
+
+- id: alpha-bug-05
+  repo: alpha
+  family: local_bug
+  title: count skips nulls
+  files: [tabby/aggregate.py]
+  prompt: >
+    count() is under-reporting: a group of three rows, one with a missing
+    value, comes back as 2. count answers "how many rows", and a row with a
+    missing value is still a row. Every other aggregate is right to skip
+    nulls. Find and fix the bug in tabby/aggregate.py.
+  breaks:
+    - file: tabby/aggregate.py
+      old: '    "count": (len, False),'
+      new: '    "count": (len, True),'
+  acceptance: |
+    from tabby.aggregate import aggregate, apply_one
+    from tabby.table import Table
+
+    def _t():
+        return Table.build(
+            ["g", "v"],
+            [{"g": "a", "v": 1}, {"g": "a", "v": None}, {"g": "a", "v": 3}],
+            {"g": "str", "v": "int"},
+        )
+
+    def test_count_includes_rows_with_a_null_value():
+        assert aggregate(_t(), ["g"], [("count", "v", "n")]).to_dicts() == [{"g": "a", "n": 3}]
+
+    def test_count_of_all_nulls_is_the_row_count():
+        assert apply_one("count", [None, None]) == 2
+
+    def test_other_aggregates_still_skip_nulls():
+        assert apply_one("sum", [1, None, 3]) == 4
+
+- id: alpha-bug-06
+  repo: alpha
+  family: local_bug
+  title: an empty sum reports zero
+  files: [tabby/aggregate.py]
+  prompt: >
+    sum() over a group whose every value is null is returning 0, which is
+    indistinguishable from a group whose values really are zeros. It should
+    return None. Find and fix the bug in tabby/aggregate.py.
+  breaks:
+    - file: tabby/aggregate.py
+      old: "    if skips_nulls and not working:\n        return None"
+      new: "    if skips_nulls and not working:\n        return 0"
+  acceptance: |
+    from tabby.aggregate import apply_one
+
+    def test_an_aggregate_over_nothing_is_none():
+        for name in ("sum", "mean", "median", "min", "max", "nunique"):
+            assert apply_one(name, [None, None]) is None, name
+
+    def test_a_group_of_real_zeros_is_zero():
+        assert apply_one("sum", [0, 0]) == 0
+
+    def test_count_is_unaffected():
+        assert apply_one("count", [None, None]) == 2
+
+- id: alpha-bug-07
+  repo: alpha
+  family: local_bug
+  title: a null matches every comparison
+  files: [tabby/query.py]
+  prompt: >
+    Rows whose value is missing are being returned by every where clause,
+    including "score > 0" and "score != 91". A comparison against a missing
+    value is not true; it is unknown, and the row should not match. "is
+    null" and "is not null" are the only ways to ask about it. Find and fix
+    the bug in tabby/query.py.
+  breaks:
+    - file: tabby/query.py
+      old: "    if cell is None:\n        return False            # unknown, not unequal"
+      new: "    if cell is None:\n        return True             # unknown, not unequal"
+  acceptance: |
+    from tabby.query import run_query
+    from tabby.table import Table
+
+    def _t():
+        return Table.build(
+            ["name", "score"],
+            [{"name": "a", "score": 10}, {"name": "b", "score": None}],
+            {"name": "str", "score": "int"},
+        )
+
+    def test_a_null_does_not_match_a_comparison():
+        for clause in ("score > 0", "score < 0", "score == 10", "score != 10"):
+            names = run_query(_t(), f"select name where {clause}").column("name")
+            assert "b" not in names, clause
+
+    def test_is_null_still_finds_it():
+        assert run_query(_t(), "select name where score is null").column("name") == ["b"]
+
+    def test_present_values_still_match():
+        assert run_query(_t(), "select name where score > 0").column("name") == ["a"]
+
+- id: alpha-bug-08
+  repo: alpha
+  family: local_bug
+  title: uppercase null words are not recognised
+  files: [tabby/schema.py]
+  prompt: >
+    A CSV using "NA" and "NULL" in capitals is reading those cells as the
+    literal strings instead of as missing values. Null spellings are meant
+    to be recognised whatever their case. Find and fix the bug in
+    tabby/schema.py.
+  breaks:
+    - file: tabby/schema.py
+      old: "    return str(raw).strip().lower() in NULL_WORDS"
+      new: "    return str(raw).strip() in NULL_WORDS"
+  acceptance: |
+    from tabby.schema import coerce, is_null
+
+    def test_null_words_are_case_insensitive():
+        for raw in ("NA", "Na", "NULL", "Null", "N/A", "NONE", "NIL"):
+            assert is_null(raw) is True, raw
+
+    def test_surrounding_space_is_still_stripped():
+        assert is_null("  nA  ") is True
+
+    def test_real_values_are_still_values():
+        assert is_null("0") is False
+        assert coerce("NA", "int") is None
+
+- id: beta-bug-01
+  repo: beta
+  family: local_bug
+  title: versions compare as strings
+  files: [taskgraph/spec.py]
+  prompt: >
+    Version 1.10.0 is being treated as older than 1.9.0. Versions must
+    compare by each numeric part in turn, not as text. Find and fix the bug
+    in taskgraph/spec.py.
+  breaks:
+    - file: taskgraph/spec.py
+      old: "        return self.parts < other.parts"
+      new: "        return str(self) < str(other)"
+  acceptance: |
+    from taskgraph.spec import parse_version as v
+
+    def test_double_digit_parts_compare_numerically():
+        assert v("1.10.0") > v("1.9.0")
+        assert v("1.0.10") > v("1.0.9")
+        assert v("10.0.0") > v("9.0.0")
+
+    def test_major_outranks_minor():
+        assert v("2.0.0") > v("1.99.99")
+
+    def test_sorting_is_numeric():
+        got = sorted([v("1.10.0"), v("1.2.0"), v("1.9.0")])
+        assert [str(x) for x in got] == ["1.2.0", "1.9.0", "1.10.0"]
+
+- id: beta-bug-02
+  repo: beta
+  family: local_bug
+  title: the caret admits a breaking 0.x release
+  files: [taskgraph/spec.py]
+  prompt: >
+    The constraint ^0.2.3 is accepting version 0.3.0. Below 1.0.0 the minor
+    part carries breaking changes, so ^0.2.3 must stop before 0.3.0. For
+    1.0.0 and above the caret is still bounded by the next major. Find and
+    fix the bug in taskgraph/spec.py.
+  breaks:
+    - file: taskgraph/spec.py
+      old: "                self.version.next_minor()\n                if self.version.major == 0"
+      new: "                self.version.next_major()\n                if self.version.major == 0"
+  acceptance: |
+    from taskgraph.spec import parse_constraint as c
+    from taskgraph.spec import parse_version as v
+
+    def test_caret_below_one_stops_at_the_next_minor():
+        allowed = c("^0.2.3")
+        assert allowed.allows(v("0.2.3")) is True
+        assert allowed.allows(v("0.2.99")) is True
+        assert allowed.allows(v("0.3.0")) is False
+        assert allowed.allows(v("0.9.0")) is False
+
+    def test_caret_at_or_above_one_stops_at_the_next_major():
+        allowed = c("^1.2.3")
+        assert allowed.allows(v("1.9.9")) is True
+        assert allowed.allows(v("2.0.0")) is False
+
+    def test_the_lower_bound_is_still_inclusive():
+        assert c("^0.2.3").allows(v("0.2.2")) is False
+
+- id: beta-bug-03
+  repo: beta
+  family: local_bug
+  title: the tilde behaves like a caret
+  files: [taskgraph/spec.py]
+  prompt: >
+    The constraint ~1.2.3 is accepting version 1.3.0. The tilde is the
+    approximate constraint: it allows patch releases only, so it stops
+    before the next minor. Find and fix the bug in taskgraph/spec.py.
+  breaks:
+    - file: taskgraph/spec.py
+      old: "            return self.version <= version < self.version.next_minor()"
+      new: "            return self.version <= version < self.version.next_major()"
+  acceptance: |
+    from taskgraph.spec import parse_constraint as c
+    from taskgraph.spec import parse_version as v
+
+    def test_tilde_allows_patch_releases_only():
+        allowed = c("~1.2.3")
+        assert allowed.allows(v("1.2.3")) is True
+        assert allowed.allows(v("1.2.99")) is True
+        assert allowed.allows(v("1.3.0")) is False
+
+    def test_tilde_is_narrower_than_caret():
+        assert c("^1.2.3").allows(v("1.9.0")) is True
+        assert c("~1.2.3").allows(v("1.9.0")) is False
+
+- id: beta-bug-04
+  repo: beta
+  family: local_bug
+  title: the resolver picks the oldest version
+  files: [taskgraph/registry.py]
+  prompt: >
+    Given core 1.1.0, 1.2.0 and 1.3.0 and the requirement core>=1.1.0, the
+    resolver is choosing 1.1.0. It should choose the highest version that
+    satisfies every constraint. Registry.versions documents that it returns
+    releases newest first. Find and fix the bug in taskgraph/registry.py.
+  breaks:
+    - file: taskgraph/registry.py
+      old: "        return sorted(self.releases[name], key=lambda r: r.version, reverse=True)"
+      new: "        return sorted(self.releases[name], key=lambda r: r.version)"
+  acceptance: |
+    from taskgraph.registry import Registry
+    from taskgraph.resolve import resolve
+    from taskgraph.spec import parse_requirement as req
+
+    def _r():
+        return Registry.from_rows([
+            ("core", "1.1.0", []), ("core", "1.3.0", []), ("core", "1.2.0", []),
+        ])
+
+    def test_versions_come_back_newest_first():
+        assert [str(r.version) for r in _r().versions("core")] == ["1.3.0", "1.2.0", "1.1.0"]
+
+    def test_the_resolver_picks_the_highest():
+        assert resolve(_r(), [req("core>=1.1.0")]).version_of("core") == "1.3.0"
+
+    def test_a_cap_still_applies():
+        assert resolve(_r(), [req("core<1.3.0")]).version_of("core") == "1.2.0"
+
+- id: beta-bug-05
+  repo: beta
+  family: local_bug
+  title: a node is levelled above its shallowest dependency
+  files: [taskgraph/graph.py]
+  prompt: >
+    A package that depends on both a shallow package and a deep one is being
+    put at one level above the shallow one, so it is scheduled before
+    something it needs. It belongs one level below its deepest dependency.
+    Find and fix the bug in taskgraph/graph.py.
+  breaks:
+    - file: taskgraph/graph.py
+      old: "            depth[node] = 0 if not deps else 1 + max(depth_of(d) for d in deps)"
+      new: "            depth[node] = 0 if not deps else 1 + min(depth_of(d) for d in deps)"
+  acceptance: |
+    from taskgraph.graph import Graph
+
+    def _g():
+        return Graph.from_edges({"a": [], "b": ["a"], "c": ["b"], "d": ["a", "c"]})
+
+    def test_a_node_sits_below_its_deepest_dependency():
+        assert _g().levels() == [["a"], ["b"], ["c"], ["d"]]
+
+    def test_the_build_order_respects_every_edge():
+        graph = _g()
+        order = graph.build_order()
+        for node, deps in graph.edges.items():
+            for dep in deps:
+                assert order.index(dep) < order.index(node), f"{dep} after {node}"
+
+    def test_a_plain_chain_is_unaffected():
+        assert Graph.from_edges({"x": [], "y": ["x"]}).levels() == [["x"], ["y"]]
+
+- id: beta-bug-06
+  repo: beta
+  family: local_bug
+  title: the shortest ready build starts first
+  files: [taskgraph/schedule.py]
+  prompt: >
+    Schedules are dragging: when several builds are ready at once the
+    scheduler is starting the shortest first, so a long build begins late
+    and nothing can finish until it does. The longest ready build should go
+    first. Find and fix the bug in taskgraph/schedule.py.
+  breaks:
+    - file: taskgraph/schedule.py
+      old: '        ready.sort(key=lambda name: (-float(durations.get(name, 0.0)), name))'
+      new: '        ready.sort(key=lambda name: (float(durations.get(name, 0.0)), name))'
+  acceptance: |
+    from taskgraph.graph import Graph
+    from taskgraph.schedule import schedule
+
+    def test_the_longest_ready_build_starts_first():
+        graph = Graph.from_edges({"short": [], "long": [], "mid": []})
+        durations = {"short": 1.0, "long": 5.0, "mid": 3.0}
+        assert schedule(graph, durations, workers=3).order() == ["long", "mid", "short"]
+
+    def test_starting_long_first_shortens_the_makespan():
+        graph = Graph.from_edges({"a": [], "b": [], "c": [], "d": []})
+        durations = {"a": 4.0, "b": 1.0, "c": 1.0, "d": 1.0}
+        assert schedule(graph, durations, workers=2).makespan == 4.0
+
+    def test_ties_break_on_the_name():
+        graph = Graph.from_edges({"b": [], "a": []})
+        assert schedule(graph, {"a": 1.0, "b": 1.0}, workers=2).order() == ["a", "b"]
+
+- id: beta-bug-07
+  repo: beta
+  family: local_bug
+  title: a conflict blames only the last requirer
+  files: [taskgraph/resolve.py]
+  prompt: >
+    When two packages ask for incompatible versions of a third, the error
+    names only the requirement that happened to arrive last, which sends the
+    reader to the wrong file. It should name every requirer and what each
+    one wants. Find and fix the bug in taskgraph/resolve.py.
+  breaks:
+    - file: taskgraph/resolve.py
+      old: '    wanted = ", ".join(f"{w} wants {c}" for w, c in constraints)'
+      new: '    wanted = ", ".join(f"{w} wants {c}" for w, c in constraints[-1:])'
+  acceptance: |
+    import pytest
+
+    from taskgraph.registry import Registry
+    from taskgraph.resolve import ResolutionError, resolve
+    from taskgraph.spec import parse_requirement as req
+
+    def test_both_requirers_are_named():
+        registry = Registry.from_rows([
+            ("a", "1.0.0", ["c>=2.0.0"]),
+            ("b", "1.0.0", ["c<2.0.0"]),
+            ("c", "1.0.0", []),
+            ("c", "2.0.0", []),
+        ])
+        with pytest.raises(ResolutionError) as caught:
+            resolve(registry, [req("a"), req("b")])
+        message = str(caught.value)
+        assert "a 1.0.0 wants >=2.0.0" in message
+        assert "b 1.0.0 wants <2.0.0" in message
+
+    def test_the_available_versions_are_still_listed():
+        registry = Registry.from_rows([("c", "1.0.0", [])])
+        with pytest.raises(ResolutionError, match="have 1.0.0"):
+            resolve(registry, [req("c>=9.0.0")])
