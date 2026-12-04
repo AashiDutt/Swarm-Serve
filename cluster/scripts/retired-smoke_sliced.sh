@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# RETIRED by §12 of the plan: "Retire setup/smoke_sliced.sh".
+#
+# It smoke-tests HAMi GPU slicing. This project's topology is locked to one
+# aggregated replica per physical GPU with no HAMi, so what this script checks
+# is not what gets deployed. Kept, renamed, rather than deleted, because it is
+# the class 6 lineage and deleting it would lose the record.
+exec_guard() { echo "retired: smoke_sliced.sh tests HAMi slicing, which this topology does not use." >&2; exit 2; }
+exec_guard
 set -euo pipefail
 
 TEXT="${PREFILL_URLS:-http://127.0.0.1:8000}"

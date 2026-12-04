@@ -71,6 +71,31 @@ class Engine(Protocol):
     def metrics(self) -> dict[str, float]: ...
 
 
+
+def cache_config(text: str) -> dict[str, int]:
+    """num_gpu_blocks and block_size, from vllm:cache_config_info's labels.
+
+    `control.router.pools` already turns these into a token count, which is
+    what the gateway needs. The block count itself is needed separately here,
+    because `--num-gpu-blocks-override` is expressed in blocks and the only
+    way to know it was honoured is to compare blocks with blocks.
+    """
+    out: dict[str, int] = {}
+    for line in text.splitlines():
+        if not line.startswith("vllm:cache_config_info"):
+            continue
+        labels = line[line.find("{") + 1 : line.rfind("}")]
+        for part in labels.split(","):
+            key, _, value = part.partition("=")
+            key = key.strip()
+            if key in ("num_gpu_blocks", "block_size"):
+                try:
+                    out[key] = int(float(value.strip().strip('"')))
+                except ValueError:
+                    pass
+    return out
+
+
 # ---- the real thing ------------------------------------------------------
 
 
@@ -113,7 +138,20 @@ class HttpEngine:
         out["kv_capacity_tokens"] = parsed.get("kv_capacity_tokens")
         out["reports_kv_usage"] = "kv_cache_usage" in parsed
         out["reports_prefix_cache"] = "prefix_hit_rate" in parsed or "prefix_queries" in parsed
+        config = self.cache_config()
+        out["num_gpu_blocks"] = config.get("num_gpu_blocks")
+        out["block_size"] = config.get("block_size")
         return out
+
+    def cache_config(self) -> dict[str, int]:
+        try:
+            return cache_config(self._get("/metrics"))
+        except (OSError, urllib.error.URLError):
+            return {}
+
+    def kv_blocks(self) -> int | None:
+        """The engine's own GPU block count, or None if it does not say."""
+        return self.cache_config().get("num_gpu_blocks")
 
     def complete(
         self,
@@ -210,6 +248,16 @@ class FakeEngine:
         if not self.timing.jitter:
             return value
         return value * (1.0 + self._rng.uniform(-self.timing.jitter, self.timing.jitter))
+
+    def kv_blocks(self) -> int | None:
+        """None, deliberately.
+
+        FakeWorker has a KV ceiling but no block table, and reporting a number
+        here would let the override probe pass in a dry run while saying
+        nothing about whether vLLM honours the flag. Unknown is the true
+        answer on the laptop.
+        """
+        return None
 
     def capabilities(self) -> dict[str, Any]:
         return {

@@ -1,0 +1,74 @@
+# Everything that must not move between the first measurement and the last.
+#
+# ACCEPTANCE CRITERION 2. Nothing here is guessed, and nothing here is filled
+# in on the laptop. A value of "" or 0 means UNPINNED, and
+# `app.harness.pins.require()` refuses to run an experiment until it is set.
+# That is the point: a blank is visible, while a plausible placeholder is not.
+# A run whose pins are incomplete is not a run whose results can be compared
+# with another.
+#
+# Fill this in during P1, on the box, from what the engine and the hub
+# actually report - not from this file's own comments.
+
+[meta]
+# Bumped by hand when any pin below changes. Two artefacts with the same
+# pins_version and different numbers are comparable; with different
+# pins_version they are not, whatever else they share.
+pins_version = 0
+pinned_at = ""
+pinned_on = ""           # the instance, e.g. "lambda 2x A6000"
+
+[engine]
+# vLLM. The version string is not enough on its own: two builds of one version
+# differ, so the image digest is the pin that matters.
+name = "vllm"
+version = ""             # e.g. "0.11.0", from `vllm --version`
+image = ""               # e.g. "vllm/vllm-openai:v0.11.0"
+image_digest = ""        # sha256:... from `docker inspect --format '{{index .RepoDigests 0}}'`
+# Recorded because it changes kernel selection and therefore timing.
+cuda_version = ""
+driver_version = ""
+
+[model]
+# The pilot's winner, frozen after the pilot split. One of the three in §4.
+repo = ""                # e.g. "Qwen/Qwen3-4B-Instruct-2507"
+revision = ""            # the commit SHA, never a branch name. A branch moves.
+precision = ""           # e.g. "bfloat16"
+max_model_len = 0
+# Measured, never taken from the table in §4 of the plan. §5 derives capacity
+# from the engine's reported KV pool, and this is the per-token figure that
+# must agree with it.
+kv_bytes_per_token = 0
+
+[tokenizer]
+# Read by control/gateway/tokens.py so admission gates run on real token
+# counts instead of len//4. An unpinned tokenizer would change every gate
+# silently, so tokens.py refuses a repo with no revision.
+repo = ""
+revision = ""
+
+[chat_template]
+# The template decides how many tokens a turn costs and whether tool calls
+# parse at all. Its hash is pinned because a template that changes under the
+# run invalidates every prompt-token measurement taken before it.
+source = ""              # "model" (the tokenizer's own) or a path
+sha256 = ""
+tool_call_parser = ""    # e.g. "hermes". Wrong parser means 0% tool reliability.
+
+[sampling]
+# Mirrors app/harness/providers.toml. Pinned in both places on purpose: the
+# provider table is what is sent, and this is what a result is labelled with.
+# app.harness.pins.require() checks they agree, because a silent divergence
+# would mislabel every artefact.
+temperature = 0.2
+top_p = 0.9
+seed = 0
+
+[hardware]
+gpus = 2
+gpu_name = "NVIDIA RTX A6000"
+gpu_memory_mib = 49140
+cluster_rate_usd_per_hour = 2.18
+# 2 GPUs, so one cluster-hour is two GPU-hours. §13 of the plan corrected this
+# terminology; every cost figure in this lab is cluster-hours.
+gpu_hours_per_cluster_hour = 2

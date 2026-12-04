@@ -48,6 +48,9 @@ def test_yaml_lives_with_the_owner() -> None:
         "mooncake",
         "cluster",
         "errors",
+        # This project's own: leases, attribution and the claims that must
+        # stay at zero. See control/observability/dashboards.harness.
+        "harness",
     }
 
 def test_two_scaled_objects_two_targets_two_queries() -> None:

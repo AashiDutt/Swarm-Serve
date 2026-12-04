@@ -1,0 +1,66 @@
+# One aggregated vLLM replica, GPU 0.
+#
+# Topology is locked: one replica per physical GPU, no HAMi, no slicing. A
+# replica serves prefill and decode for its own requests, which is what
+# `LAB_TOPOLOGY=aggregated` means on the gateway side - `build_pools` returns
+# one worker list for both pools, so no KV hop is recorded. That is correct
+# here, and it is the reason `orch_kv_transfer_total` must stay zero outside
+# the P/D stretch.
+#
+# CORRECTION TO THE PLAN. §3 sketches both engines on :8000, which is right
+# for two Kubernetes pods but impossible for two processes on one machine.
+# They are :8000 and :8001, and the gateway is told both.
+#
+# Not a Kubernetes manifest. The locked topology is one machine with two
+# GPUs, so a replica is a process pinned with CUDA_VISIBLE_DEVICES.
+# cluster/scripts/launch_engine.py renders the command from this file, the
+# pins and the profile, and refuses to render one that is unpinned.
+
+name: vllm-gpu0
+gpu: 0
+port: 8000
+# The engine's own metrics, scraped by Prometheus and by scrape_loop.py. The
+# `vllm:*` namespace is the engine's; `orch_*` is the gateway's. Two
+# separately named boxes, as §3 requires.
+metrics_path: /metrics
+
+args:
+  # Capacity. Both come from the profile, never from this file: a hardcoded
+  # utilisation is how a "constrained" run quietly becomes a normal one.
+  gpu-memory-utilization: FROM_PROFILE
+  max-num-seqs: FROM_PROFILE
+  # The KV pool, set directly in blocks. This is what actually creates the
+  # constrained and severe profiles: `--max-num-seqs` limits sequences, not
+  # KV, and lowering utilisation would shrink the activation space too. 0 at
+  # the normal profile means the flag is omitted and the engine's own full
+  # pool is used, which is what "normal" is measured as.
+  num-gpu-blocks-override: FROM_PROFILE
+  max-model-len: FROM_PINS          # model.max_model_len
+  dtype: FROM_PINS                  # model.precision
+  # One GPU per replica, so no parallelism of any kind.
+  tensor-parallel-size: 1
+  pipeline-parallel-size: 1
+  data-parallel-size: 1
+  # Required by the lab, not optional:
+  #   prefix caching - E10 compares conventional against cache-aware context
+  #     organisation, which is not a comparison without it
+  #   priority scheduling - the only channel between the gateway and the
+  #     engine. Without it the gateway's admission decisions cannot be
+  #     expressed to vLLM at all.
+  enable-prefix-caching: true
+  scheduling-policy: priority
+  # Reported per request so the gateway stops guessing token counts.
+  disable-log-requests: false
+
+env:
+  # The pin, so a replica cannot start on a revision nobody recorded.
+  HF_HUB_OFFLINE: "1"
+
+# Deliberately absent, and why:
+#   --kv-transfer-config   stretch only. Only the P/D configuration may emit
+#                          orch_kv_transfer_total; prefix warming is never
+#                          reported as a KV transfer.
+#   --enable-chunked-prefill  left at the engine's own default, so that a
+#                          measured TTFT is the engine's behaviour and not
+#                          this lab's opinion of it.
+#   --speculative-config   out of scope.

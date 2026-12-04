@@ -1,0 +1,72 @@
+# The three GPU resource profiles. SKELETON: every number below is UNMEASURED.
+#
+# Scarcity is created deliberately and measured, not hoped for. So these are
+# derived from `metrics/calibration.json` on the box, by
+# `app.harness.profiles.derive()`, and never typed in by hand. The percentages
+# in the plan (~40%, ~15% of normal) are the intent; the token counts are
+# whatever that intent works out to against the engine's own reported
+# `GPU KV cache size: N tokens`.
+#
+# `kv_pool_tokens = 0` means "not measured yet", and `require()` refuses to
+# run an experiment against such a profile. A guessed KV pool would produce
+# sheds that prove nothing: the gates would be firing against a number the
+# engine never agreed to.
+#
+# HOW THE POOL IS ACTUALLY SHRUNK, and a correction to the obvious reading of
+# §3. `--max-num-seqs` limits concurrent sequences, not KV, so halving it
+# leaves a full-size pool and KV never becomes the binding constraint - the
+# profile would look constrained and behave normally. Lowering
+# `--gpu-memory-utilization` does shrink the pool, but it also shrinks the
+# activation and graph space, so two profiles would differ in more than the
+# one variable under study.
+#
+# So the pool is set directly with `--num-gpu-blocks-override`, and
+# utilisation stays at 0.85 for all three profiles. The memory layout is then
+# identical across profiles and the KV pool is the only thing that differs,
+# which is what makes E3 and E4 across profiles a comparison rather than
+# three unrelated runs. `kv_blocks = 0` means "no override": the normal
+# profile is the engine's own full pool, which is what it is measured as.
+
+[meta]
+derived_from = ""        # the calibration artefact, with its provenance
+derived_at = ""
+# The measured ceiling the three profiles are fractions of. From the engine's
+# own log line, minus an explicit reservation - never from max_model_len.
+measured_kv_pool_tokens = 0
+kv_reservation_tokens = 0
+# From the engine's own `cache_config_info{block_size=...}`, not assumed to
+# be 16. Blocks are the unit the override takes, so an assumed block size
+# would scale every constrained pool by the wrong factor.
+block_size = 0
+
+[normal]
+# The baseline. Nothing should shed here. §5 predicts decode slots bind first
+# in this profile, not KV; whether that held gets recorded.
+gpu_memory_utilization = 0.85
+fraction_of_normal_kv = 1.0
+kv_pool_tokens = 0
+# 0: no override. The full measured pool IS the normal profile.
+kv_blocks = 0
+max_num_seqs = 0
+expect_sheds = false
+predicted_first_limiter = "decode_slots"
+
+[constrained]
+# Admission gates begin to fire and the swarm must adapt.
+gpu_memory_utilization = 0.85
+fraction_of_normal_kv = 0.40
+kv_pool_tokens = 0
+kv_blocks = 0
+max_num_seqs = 0
+expect_sheds = true
+predicted_first_limiter = "kv"
+
+[severe]
+# Sustained scarcity. Deferral and cancellation become routine.
+gpu_memory_utilization = 0.85
+fraction_of_normal_kv = 0.15
+kv_pool_tokens = 0
+kv_blocks = 0
+max_num_seqs = 0
+expect_sheds = true
+predicted_first_limiter = "kv"

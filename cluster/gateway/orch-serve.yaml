@@ -1,0 +1,46 @@
+# The gateway. The other of the two separately named boxes.
+#
+# It decides WHETHER a request is admitted and WHERE it goes. vLLM decides
+# WHEN: the engine owns waiting, running, the block table and preemption.
+# `priority` is the only channel between the two, which is why
+# `scheduling-policy: priority` is not optional on the engine side.
+#
+# Its metrics are `orch_*`. The engine's are `vllm:*`. A dashboard panel that
+# mixes them without saying so is comparing the gateway's opinion with the
+# engine's fact.
+#
+# NOT cluster/k8s-config/gateway/orch-serve.yaml. That one is the inherited
+# class 6 Kubernetes Deployment and is unused on this topology; see
+# cluster/README.md.
+
+name: orch-serve
+host: 127.0.0.1
+port: 8080
+
+env:
+  # One aggregated worker list for both pools, because a replica serves both
+  # phases. See cluster/engines/vllm-gpu0.yaml.
+  LAB_TOPOLOGY: aggregated
+  # Both replicas. The correction to §3: two processes on one machine cannot
+  # share :8000.
+  PREFILL_URLS: "http://127.0.0.1:8000,http://127.0.0.1:8001"
+  DECODE_URLS: "http://127.0.0.1:8000,http://127.0.0.1:8001"
+  # The request-level half of the trace join. Joined to the TinyHarness agent
+  # trace on X-Agent-ID; see control/observability/joinlog.py.
+  ORCH_JOIN_LOG: metrics/traces/gateway-requests.jsonl
+  # So admission gates run on real token counts rather than len//4. Both are
+  # set from cluster/pins.toml, and tokens.py refuses a repo with no revision.
+  ORCH_TOKENIZER: FROM_PINS          # tokenizer.repo
+  ORCH_TOKENIZER_REVISION: FROM_PINS # tokenizer.revision
+  # The frozen model, which is also the guardrail allowlist.
+  TEXT_MODEL: FROM_PINS              # model.repo
+  LOCAL_MODEL: FROM_PINS             # model.repo
+
+# Overflow is DISABLED for E1-E4, E8 and E10. A request that leaves the
+# cluster is not a measurement of the cluster, and it would contaminate both
+# quality and tasks per GPU-hour. E9 demonstrates it separately, with a named
+# hosted model and a named limiter, and its cost is accounted apart from the
+# project's GPU spend.
+overflow:
+  enabled: false
+  reason: "controlled experiment; see §6 of the plan"

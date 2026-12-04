@@ -28,6 +28,11 @@ CONSEQUENCES = {
     "reports_prefix_cache": "the predicted-versus-measured prefix hit rate in E4 and E10",
     "honours_priority": "the only channel between the gateway and the engine's scheduler",
     "aborts_on_stream_close": "cancellation; if absent the gateway must send an explicit abort",
+    "honours_kv_block_override": (
+        "the constrained and severe profiles. They are created with "
+        "--num-gpu-blocks-override, so if the engine ignores it all three "
+        "profiles are the normal profile under three different names"
+    ),
 }
 
 
@@ -63,10 +68,48 @@ def probe_abort(engine) -> tuple[bool | None, str]:
     )
 
 
+
+def probe_kv_block_override(engine, *, requested_blocks: int = 0) -> tuple[bool | None, str]:
+    """Did the engine actually give us the KV pool we asked for?
+
+    This is the assumption the whole profile scheme rests on, and it is the
+    kind that fails quietly: a flag the engine accepts and ignores leaves
+    three profiles that are all the normal profile. So the check is against
+    the engine's own reported block count, not against the flag being
+    accepted.
+
+    `--num-gpu-blocks-override` also interacts with prefix caching, which this
+    lab needs switched on, and that interaction can only be observed on a real
+    engine.
+    """
+    reported = engine.kv_blocks() if hasattr(engine, "kv_blocks") else None
+    if reported is None:
+        return None, (
+            "the engine reports no block count, so an override cannot be "
+            "confirmed. Without this the constrained and severe profiles are "
+            "unverified and E3/E4 across profiles should not be run"
+        )
+    if not requested_blocks:
+        return None, (
+            f"engine reports {reported} GPU blocks; pass --expect-blocks N "
+            "(from the profile) to check that an override was honoured"
+        )
+    # Exact, not approximate. The engine either took the number or it did not.
+    if int(reported) == int(requested_blocks):
+        return True, f"engine reports {reported} blocks, exactly as requested"
+    return False, (
+        f"asked for {requested_blocks} GPU blocks and the engine reports "
+        f"{reported}. The profile is not the profile it claims to be"
+    )
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", default="fake", help="'fake' or a base URL")
     parser.add_argument("--out", default="engine_capabilities.json")
+    parser.add_argument(
+        "--expect-blocks", type=int, default=0,
+        help="the profile's kv_blocks, to check --num-gpu-blocks-override was honoured",
+    )
     args = parser.parse_args(argv)
 
     engine = engine_from_arg(args.engine)
@@ -74,8 +117,12 @@ def main(argv: list[str] | None = None) -> int:
 
     priority_ok, priority_note = probe_priority(engine)
     abort_ok, abort_note = probe_abort(engine)
+    blocks_ok, blocks_note = probe_kv_block_override(
+        engine, requested_blocks=args.expect_blocks
+    )
     reported["honours_priority"] = priority_ok
     reported["aborts_on_stream_close"] = abort_ok
+    reported["honours_kv_block_override"] = blocks_ok
 
     checks = {}
     for name, consequence in CONSEQUENCES.items():
@@ -87,6 +134,7 @@ def main(argv: list[str] | None = None) -> int:
         }
     checks["honours_priority"]["note"] = priority_note
     checks["aborts_on_stream_close"]["note"] = abort_note
+    checks["honours_kv_block_override"]["note"] = blocks_note
 
     missing = sorted(n for n, c in checks.items() if c["supported"] is False)
     unknown = sorted(n for n, c in checks.items() if c["unknown"])

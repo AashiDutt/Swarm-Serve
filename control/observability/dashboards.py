@@ -6,6 +6,17 @@ from pathlib import Path
 PROM = {"type": "prometheus", "uid": "prometheus"}
 
 METRIC_NAMES = {
+    "harness": (
+        "orch_capacity_lease_total",
+        "orch_capacity_reserved_tokens",
+        "orch_capacity_inflight_tokens",
+        "orch_shed_total",
+        "orch_requests_unattributed_total",
+        "orch_token_estimate_fallback_total",
+        "orch_kv_transfer_total",
+        "orch_kv_evict_total",
+        "orch_tokens_in_flight",
+    ),
     "overview": (
         "orch_requests_total",
         "orch_completed_total",
@@ -525,6 +536,123 @@ def errors() -> dict:
         ["class6", "errors", "admission"],
     )
 
+def harness() -> dict:
+    """The harness's own dashboard: leases, attribution and the claims to watch.
+
+    Four of the acceptance criteria are checked by looking at this page:
+
+    * 3 - at least five shed reasons non-zero
+    * 5 - recompute, prefix warming and KV transfer kept distinct, the third
+      zero outside the P/D stretch
+    * 6 - reserved and in-flight tokens visible, counted once each
+    * 15 - no per-request GPU attribution. There is no such panel here, and
+      there must not be: the join between an agent and a replica lives in
+      metrics/traces, not in Prometheus, because one label per request is
+      unbounded cardinality.
+    """
+    return _dash(
+        "class6-harness",
+        "TinyHarness - leases, budgets and attribution",
+        [
+            _panel(
+                1,
+                "Capacity lease transitions",
+                "sum by (state) (rate(orch_capacity_lease_total[1m]))",
+                legend="{{state}}",
+                x=0,
+                y=0,
+            ),
+            # Two series, side by side, never summed. A request's tokens are
+            # counted as reserved OR in flight; seeing both move together for
+            # one pod is what double accounting would look like.
+            _panel(
+                2,
+                "Tokens held: reserved vs in flight (counted once each)",
+                "sum by (pod) (orch_capacity_reserved_tokens)",
+                legend="reserved {{pod}}",
+                extra=[
+                    (
+                        "sum by (pod) (orch_capacity_inflight_tokens)",
+                        "in flight {{pod}}",
+                    )
+                ],
+                x=12,
+                y=0,
+            ),
+            _panel(
+                3,
+                "Shed reasons (criterion 3 needs five of these non-zero)",
+                "sum by (reason, code) (orch_shed_total)",
+                legend="{{reason}} {{code}}",
+                x=0,
+                y=8,
+            ),
+            _panel(
+                4,
+                "Distinct shed reasons seen",
+                "count(count by (reason) (orch_shed_total > 0))",
+                kind="stat",
+                x=12,
+                y=8,
+                w=6,
+                h=8,
+            ),
+            # A call with no X-Agent-ID cannot be joined to an agent trace.
+            # This is the honest denominator for criterion 1, not an
+            # assumption that it is zero.
+            _panel(
+                5,
+                "Unjoinable calls (no X-Agent-ID)",
+                "orch_requests_unattributed_total",
+                kind="stat",
+                x=18,
+                y=8,
+                w=6,
+                h=8,
+            ),
+            # Defect 5: the gate ran on len//4 rather than a real count.
+            _panel(
+                6,
+                "Gate decisions made on the character heuristic",
+                "rate(orch_token_estimate_fallback_total[1m])",
+                legend="per second",
+                x=0,
+                y=16,
+            ),
+            # Criterion 5. Prefix warming is never reported as a KV transfer,
+            # so this panel must stay flat at zero outside the P/D stretch.
+            # It is here precisely so that a non-zero value is noticed.
+            _panel(
+                7,
+                "KV transfer (MUST be zero outside the P/D stretch)",
+                "sum(orch_kv_transfer_total)",
+                legend="transfers",
+                extra=[("sum(orch_kv_transfer_tokens)", "tokens")],
+                x=12,
+                y=16,
+            ),
+            _panel(
+                8,
+                "KV evictions, and the fleet's free ratio",
+                "sum(rate(orch_kv_evict_total[1m]))",
+                legend="evictions/s",
+                extra=[("min(orch_kv_free_ratio)", "min free ratio")],
+                x=0,
+                y=24,
+            ),
+            _panel(
+                9,
+                "Tokens in flight, fleet-wide",
+                "sum(orch_tokens_in_flight)",
+                legend="tokens",
+                x=12,
+                y=24,
+            ),
+        ],
+        ["tinyharness", "leases", "attribution"],
+    )
+
+
 DASHBOARDS = {
     "overview": overview,
     "gateway": gateway,
@@ -536,6 +664,7 @@ DASHBOARDS = {
     "mooncake": mooncake,
     "cluster": cluster,
     "errors": errors,
+    "harness": harness,
 }
 
 def write_dashboards(dest: Path) -> list[Path]:

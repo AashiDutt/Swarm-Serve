@@ -20,6 +20,7 @@ def test_dashboards_cover_each_layer() -> None:
         "mooncake",
         "cluster",
         "errors",
+        "harness",
     }
     write_dashboards(DEST)
     for name, builder in DASHBOARDS.items():
