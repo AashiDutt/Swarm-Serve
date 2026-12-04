@@ -96,13 +96,17 @@ class MemoryStore:
         return dict(self._prefix.get(pod_id, {}))
 
     def try_take(self, tenant: str, n: int, capacity: int, refill_per_s: float, now: float) -> bool:
-        tokens, ts = self._buckets.get(tenant, (float(capacity), now))
-        tokens = min(float(capacity), tokens + max(0.0, now - ts) * refill_per_s)
-        if tokens < n:
-            self._buckets[tenant] = (tokens, now)
-            return False
-        self._buckets[tenant] = (tokens - n, now)
-        return True
+        # Read-refill-write is one step or it is not a cap: without the lock,
+        # two threads both read the same balance and both pass. Same reason the
+        # leases hold it.
+        with self._lease_lock:
+            tokens, ts = self._buckets.get(tenant, (float(capacity), now))
+            tokens = min(float(capacity), tokens + max(0.0, now - ts) * refill_per_s)
+            if tokens < n:
+                self._buckets[tenant] = (tokens, now)
+                return False
+            self._buckets[tenant] = (tokens - n, now)
+            return True
 
     def push_queue(self, item: dict) -> None:
         self._queue[str(item["request_id"])] = dict(item)
@@ -248,17 +252,36 @@ class RedisStore:
         raw = self.redis.hgetall(PREFIX + pod_id)
         return {prefix: int(tokens) for prefix, tokens in raw.items()}
 
+    _TAKE_LUA = """
+    local key = KEYS[1]
+    local n, capacity, refill, now =
+        tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
+    local tokens = tonumber(redis.call('HGET', key, 'tokens'))
+    local ts = tonumber(redis.call('HGET', key, 'ts'))
+    if tokens == nil then tokens = capacity end
+    if ts == nil then ts = now end
+    local elapsed = now - ts
+    if elapsed < 0 then elapsed = 0 end
+    tokens = math.min(capacity, tokens + elapsed * refill)
+    if tokens < n then
+        redis.call('HSET', key, 'tokens', tokens, 'ts', now)
+        return 0
+    end
+    redis.call('HSET', key, 'tokens', tokens - n, 'ts', now)
+    return 1
+    """
+
     def try_take(self, tenant: str, n: int, capacity: int, refill_per_s: float, now: float) -> bool:
-        key = BUCKET + tenant
-        raw = self.redis.hgetall(key)
-        tokens = float(raw.get("tokens", capacity))
-        ts = float(raw.get("ts", now))
-        tokens = min(float(capacity), tokens + max(0.0, now - ts) * refill_per_s)
-        if tokens < n:
-            self.redis.hset(key, mapping={"tokens": tokens, "ts": now})
-            return False
-        self.redis.hset(key, mapping={"tokens": tokens - n, "ts": now})
-        return True
+        # HGETALL then HSET is not a cap. Two gateway replicas serving the same
+        # tenant both read the same balance, both find room and both pass, so
+        # the per-tenant budget holds only while one replica runs. Redis runs a
+        # script to completion, which is why every lease transition is one too.
+        return bool(
+            self._lua(self._TAKE_LUA)(
+                keys=[BUCKET + tenant],
+                args=[int(n), float(capacity), float(refill_per_s), float(now)],
+            )
+        )
 
     def push_queue(self, item: dict) -> None:
         self.redis.hset(QUEUE, str(item["request_id"]), json.dumps(item))
