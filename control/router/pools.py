@@ -8,13 +8,25 @@ from typing import Any
 
 from control.router.kvbus import KVBus
 from control.gateway.signals import MAX_MODEL_LEN, ReplicaSample
-from control.gateway.types import KV_SATURATION, Request, SliceOOM, Snapshot, request_messages
+from control.gateway.types import (
+    KV_SATURATION,
+    Request,
+    SliceOOM,
+    Snapshot,
+    prefix_messages,
+    request_messages,
+)
 from control.store.cache import get_store
 
 PREFILL_CHUNK = 64
 DECODE_PACK = 8
 
 SCRAPE_INTERVAL_S = 1.0
+
+# Longest silence between streamed chunks before a generation is treated as
+# stuck. This is NOT the request budget: that is req.timeout_s, and a long but
+# healthy generation must never be cut short by a constant.
+STALL_S = 60.0
 
 _GAUGE_FIRST = {
     "vllm:kv_cache_usage_perc": "kv_cache_usage",
@@ -207,6 +219,8 @@ class VLLMWorker:
     ) -> None:
         self.id = id
         self.base_url = base_url.rstrip("/")
+        # Control-plane timeout only: /metrics scrapes and health. Generation
+        # uses req.timeout_s, because the caller owns its own deadline.
         self.timeout_s = timeout_s
         self.bus = bus or KVBus()
         self.model = model or os.environ.get("LOCAL_MODEL", "lab")
@@ -216,21 +230,126 @@ class VLLMWorker:
         self.kv_capacity = 0
 
     def enqueue(self, req: Request, phase: str = "both") -> dict | None:
+        """Run one phase of a request on this engine.
+
+        phase="prefill" warms THIS engine's prefix cache with the shared
+        prefix and returns None, because a warm is not an answer and must
+        never be mistaken for one.
+
+        phase="decode" / "both" streams the full generation and returns an
+        OpenAI-shaped completion.
+        """
+        if phase == "prefill":
+            self._warm_prefix(req)
+            return None
+        return self._generate(req)
+
+    def _chat_payload(self, req: Request, messages: list, max_tokens: int) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": max(1, int(max_tokens)),
+            # The engine schedules by this when started with
+            # --scheduling-policy priority. Without it the gateway and the
+            # engine disagree about what matters.
+            "priority": int(req.priority),
+        }
+        # Sampling the caller pinned has to reach the engine, or the run is
+        # not pinned at all.
+        if req.sampling:
+            payload.update(req.sampling)
+        return payload
+
+    def _warm_prefix(self, req: Request) -> int:
+        """Populate this engine's prefix cache. Output is discarded."""
+        msgs = prefix_messages(req)
+        payload = self._chat_payload(req, msgs, max_tokens=1)
+        payload["temperature"] = 0
+        try:
+            self._post("/v1/chat/completions", payload, timeout_s=float(req.timeout_s))
+        except (urllib.error.URLError, TimeoutError, OSError):
+            # A failed warm is a missed optimisation, never a failed request.
+            return 0
+        return sum(len(str(m.get("content", ""))) for m in msgs if isinstance(m, dict))
+
+    def _generate(self, req: Request) -> dict | None:
         import json
 
-        payload = {
-            "model": self.model,
-            "messages": request_messages(req),
-            "max_tokens": max(1, int(req.max_new_tokens)),
-        }
-        raw = self._post("/v1/chat/completions", payload)
+        payload = self._chat_payload(
+            req, request_messages(req), max_tokens=int(req.max_new_tokens)
+        )
+        payload["stream"] = True
+        payload["stream_options"] = {"include_usage": True}
+
+        budget = max(1.0, float(req.timeout_s))
+        deadline = time.monotonic() + budget
+        started = time.monotonic()
+        ttft_s: float | None = None
+        parts: list[str] = []
+        finish: str | None = None
+        usage: dict | None = None
+        model = self.model
+        completion_id = ""
+
+        url = self.base_url + "/v1/chat/completions"
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+            method="POST",
+        )
         try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            return {"choices": [{"message": {"content": raw[:240]}}]}
-        if not isinstance(data, dict):
-            return {"choices": [{"message": {"content": str(data)[:240]}}]}
-        return data
+            resp = urllib.request.urlopen(request, timeout=min(STALL_S, budget))
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", "replace")
+            if exc.code >= 500:
+                raise
+            return {"choices": [{"message": {"content": raw[:240]}}], "error_status": exc.code}
+
+        with resp:
+            for raw_line in resp:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"{self.id}: exceeded req.timeout_s={budget:.1f}s")
+                line = raw_line.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                blob = line[5:].strip()
+                if blob == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(blob)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(chunk, dict):
+                    continue
+                model = chunk.get("model") or model
+                completion_id = chunk.get("id") or completion_id
+                if chunk.get("usage"):
+                    usage = chunk["usage"]
+                for choice in chunk.get("choices") or []:
+                    if not isinstance(choice, dict):
+                        continue
+                    piece = (choice.get("delta") or {}).get("content")
+                    if piece:
+                        if ttft_s is None:
+                            ttft_s = time.monotonic() - started
+                        parts.append(piece)
+                    if choice.get("finish_reason"):
+                        finish = choice["finish_reason"]
+
+        out: dict[str, Any] = {
+            "id": completion_id,
+            "model": model,
+            "choices": [
+                {"index": 0, "message": {"role": "assistant", "content": "".join(parts)},
+                 "finish_reason": finish}
+            ],
+            "ttft_s": ttft_s,
+            "total_s": time.monotonic() - started,
+        }
+        if usage:
+            out["usage"] = usage
+        return out
 
     def snapshot(self) -> Snapshot:
         store = get_store()
@@ -260,7 +379,7 @@ class VLLMWorker:
         with urllib.request.urlopen(url, timeout=timeout_s or self.timeout_s) as resp:
             return resp.read().decode("utf-8")
 
-    def _post(self, path: str, payload: dict[str, Any]) -> str:
+    def _post(self, path: str, payload: dict[str, Any], timeout_s: float | None = None) -> str:
         import json
 
         url = self.base_url + path
@@ -272,7 +391,7 @@ class VLLMWorker:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+            with urllib.request.urlopen(req, timeout=timeout_s or self.timeout_s) as resp:
                 return resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             raw = exc.read().decode("utf-8")

@@ -31,10 +31,31 @@ class Request:
     force_phase: bool = False
     evict_after: bool = False
 
+    # Sampling the caller pinned. The gateway must forward it: a pinned
+    # temperature that never reaches the engine is a silently unpinned run.
+    sampling: dict | None = None
+
+    # How many leading messages form the shared prefix, under the caller's own
+    # canonical ordering. None means "everything but the final message", which
+    # is the right default when the last message is the unique sub-goal.
+    prefix_len: int | None = None
+
 def request_messages(req: Request) -> list:
     if req.messages:
         return req.messages
     return [{"role": "user", "content": req.prompt or req.id}]
+
+def prefix_messages(req: Request) -> list:
+    """The shared-prefix portion of the prompt, for a phase="prefill" warm.
+
+    Warming is only honest if the boundary is the caller's own, so the caller
+    sets prefix_len. Falling back to all-but-the-last message is a heuristic;
+    it is correct when the prompt is assembled in canonical order.
+    """
+    msgs = request_messages(req)
+    n = req.prefix_len if req.prefix_len is not None else max(1, len(msgs) - 1)
+    n = max(1, min(int(n), len(msgs)))
+    return msgs[:n]
 
 def _message_text(payload: dict) -> str:
     parts: list[str] = []
@@ -60,11 +81,19 @@ def estimate_prompt_tokens(payload: dict) -> int:
     text = _message_text(payload)
     return max(16, max(1, len(text) // 4))
 
+SAMPLING_KEYS = ("temperature", "top_p", "top_k", "seed", "stop", "presence_penalty",
+                 "frequency_penalty", "repetition_penalty")
+
+def _sampling_from(payload: dict) -> dict | None:
+    picked = {k: payload[k] for k in SAMPLING_KEYS if payload.get(k) is not None}
+    return picked or None
+
 def request_from_openai(payload: dict) -> Request:
     text = _message_text(payload)
     prefix = payload.get("prefix_hash") or (
         hashlib.sha256(text[:256].encode("utf-8")).hexdigest()[:16] if text else None
     )
+    prefix_len = payload.get("prefix_len")
     return Request(
         id=str(payload.get("id") or payload.get("user") or "http"),
         arrival_t=float(payload.get("arrival_t") or 0.0),
@@ -79,6 +108,8 @@ def request_from_openai(payload: dict) -> Request:
         messages=payload.get("messages") if isinstance(payload.get("messages"), list) else None,
         force_phase=bool(payload.get("kv_hop")),
         evict_after=bool(payload.get("kv_hop") and payload.get("kv_evict")),
+        sampling=_sampling_from(payload),
+        prefix_len=int(prefix_len) if prefix_len is not None else None,
     )
 
 @dataclass
