@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+*.env
+!*.env.example
+*.pem
+*.key
+.DS_Store
+# large runtime artefacts; summaries and scrapes are committed
+metrics/traces/*.jsonl
