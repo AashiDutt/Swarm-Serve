@@ -18,11 +18,43 @@ from control.router.router import Router
 from control.gateway.types import Request, Response, Shed, SliceOOM, Snapshot
 from control.store.cache import get_store
 
+# One bucket for the whole fleet is not a fairness policy. At an agent turn of
+# 3,500 + 512 tokens a single 10,000/min cap refused the third request inside
+# nine seconds, which looks like admission working and is really a bug.
+#
+# The optimizer runs as `batch`. That is how the control plane stops this
+# project's own slow loop from starving a live user turn.
+DEFAULT_TENANT_TOKENS: dict[str, int] = {
+    "interactive": 150_000,
+    "batch": 80_000,
+}
+DEFAULT_TOKENS_PER_MIN = 20_000
+
+
 class Gateway:
 
-    def __init__(self, router: Router, tokens_per_min: int = 10_000) -> None:
+    def __init__(
+        self,
+        router: Router,
+        tokens_per_min: int | None = None,
+        tenant_tokens: dict[str, int] | None = None,
+    ) -> None:
         self.router = router
-        self.tokens_per_min = tokens_per_min
+        if tokens_per_min is None:
+            # Per-tenant policy, with a default for anyone unlisted.
+            self.tokens_per_min = DEFAULT_TOKENS_PER_MIN
+            self.tenant_tokens = dict(
+                DEFAULT_TENANT_TOKENS if tenant_tokens is None else tenant_tokens
+            )
+        else:
+            # An explicit int still means one cap for every tenant, so existing
+            # callers keep meaning what they meant.
+            self.tokens_per_min = int(tokens_per_min)
+            self.tenant_tokens = dict(tenant_tokens or {})
+
+    def limit_for(self, tenant: str) -> int:
+        """Tokens per minute this tenant may spend."""
+        return int(self.tenant_tokens.get(tenant, self.tokens_per_min))
 
     def refresh_metrics(self) -> None:
         METRICS.refresh_from_router(self.router)
@@ -31,6 +63,8 @@ class Gateway:
         t0 = time.perf_counter()
         now = time.time()
         METRICS.inc_requests()
+        if not req.tokens_measured:
+            METRICS.inc_token_estimate_fallback()
         if self._over_cap(req, now):
             return self._refused(req, "tenant_tokens", t0, now, "tenant tokens/min cap")
 
@@ -100,8 +134,9 @@ class Gateway:
 
     def _over_cap(self, req: Request, now: float) -> bool:
         cost = int(req.prompt_tokens) + int(req.max_new_tokens)
-        refill = self.tokens_per_min / 60.0
-        return not get_store().try_take(req.tenant, cost, self.tokens_per_min, refill, now)
+        limit = self.limit_for(req.tenant)
+        refill = limit / 60.0
+        return not get_store().try_take(req.tenant, cost, limit, refill, now)
 
     def _publish_fleet(self, now: float):
         store = get_store()
@@ -202,5 +237,6 @@ def _sample_from_snapshot(snap: Snapshot, now: float) -> ReplicaSample:
         running=float(snap.running or 0),
         waiting=float(snap.waiting or 0),
         kv_cache_usage=usage,
+        kv_capacity_tokens=snap.kv_capacity_tokens,
         healthy=bool(snap.healthy) and age <= 5.0,
     )

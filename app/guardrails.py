@@ -4,7 +4,15 @@ import os
 from dataclasses import dataclass, field
 
 MAX_NEW_TOKENS = 512
-MAX_PROMPT_CHARS = 8_000
+# An agent turn carrying a system prompt, a tool schema and a few files runs
+# to 4,000 tokens, which is roughly 16,000 characters. The old 8,000 limit
+# rejected every one of them at the door. Characters are a crude proxy, kept
+# only as a cheap sanity bound on absurd payloads; the real controls are the
+# per-tenant token bucket and the workflow budget below.
+MAX_PROMPT_CHARS = 40_000
+# Ceiling on the tokens one workflow (one task, all its agents) may request.
+# Guards against a runaway swarm in a way a per-request limit cannot.
+MAX_WORKFLOW_TOKENS = 120_000
 _ALIASES = frozenset({"text", "vision"})
 
 @dataclass(frozen=True)
@@ -44,6 +52,19 @@ def inspect(payload: dict) -> Guard:
     text = _message_text(body)
     if len(text) > MAX_PROMPT_CHARS:
         return Guard(False, 400, "prompt_too_long", f"prompt > {MAX_PROMPT_CHARS} chars", body)
+
+    # A swarm can spend far more than any single turn reveals, so the workflow
+    # carries its own running total and is refused as a whole.
+    spent = body.get("workflow_tokens_spent")
+    if spent is not None:
+        try:
+            used = int(spent)
+        except (TypeError, ValueError):
+            return Guard(False, 400, "bad_workflow_tokens",
+                         "workflow_tokens_spent must be an int", body)
+        if used > MAX_WORKFLOW_TOKENS:
+            return Guard(False, 400, "workflow_budget_exhausted",
+                         f"workflow used {used} > {MAX_WORKFLOW_TOKENS} tokens", body)
     if not _is_vision(model, body) and not text.strip():
         return Guard(False, 400, "empty_prompt", "text model needs a prompt", body)
     if _is_vision(model, body) and not _has_image(body):

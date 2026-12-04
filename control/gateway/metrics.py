@@ -88,12 +88,19 @@ class Metrics:
         self.kv_transfer_total = 0
         self.kv_transfer_tokens = 0
         self.kv_evict_total = 0
+        # How often a gate fired on the len//4 character heuristic rather
+        # than a token count the caller measured. Every admission decision
+        # rests on this number, so its provenance has to be visible.
+        self.token_estimate_fallback_total = 0
         self.place_total: dict[str, int] = defaultdict(int)
         self.latency: dict[str, Histogram] = {stage: Histogram() for stage in STAGES}
         self.replicas: dict[str, list[Snapshot]] = {"prefill": [], "decode": []}
 
     def inc_requests(self) -> None:
         self.requests_total += 1
+
+    def inc_token_estimate_fallback(self) -> None:
+        self.token_estimate_fallback_total += 1
 
     def inc_shed(self, reason: str, code: int) -> None:
         if reason not in SHED_REASONS:
@@ -217,6 +224,10 @@ class Metrics:
             f"orch_kv_transfer_tokens {self.kv_transfer_tokens}",
             "# TYPE orch_kv_evict_total counter",
             f"orch_kv_evict_total {self.kv_evict_total}",
+            "# HELP orch_token_estimate_fallback_total Gate decisions made on the"
+            " len//4 character heuristic because the caller sent no token count",
+            "# TYPE orch_token_estimate_fallback_total counter",
+            f"orch_token_estimate_fallback_total {self.token_estimate_fallback_total}",
             "# TYPE orch_place_total counter",
         ]
         if not self.place_total:

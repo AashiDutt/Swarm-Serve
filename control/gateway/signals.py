@@ -42,7 +42,10 @@ class ReplicaSample:
     ttft_count: float = 0.0
     itl_sum: float = 0.0
     itl_count: float = 0.0
-    max_model_len: int = MAX_MODEL_LEN
+    # Measured KV capacity of this replica, in tokens. None means "not
+    # measured yet" and is never silently replaced by a constant: max_model_len
+    # is the longest ONE sequence may be, not how many tokens the pool holds.
+    kv_capacity_tokens: int | None = None
     healthy: bool = True
     from_engine: bool = False
 
@@ -62,7 +65,7 @@ class ReplicaSample:
             "ttft_count": self.ttft_count,
             "itl_sum": self.itl_sum,
             "itl_count": self.itl_count,
-            "max_model_len": self.max_model_len,
+            "kv_capacity_tokens": self.kv_capacity_tokens,
             "healthy": self.healthy,
             "from_engine": self.from_engine,
         }
@@ -85,7 +88,11 @@ class ReplicaSample:
             ttft_count=float(raw.get("ttft_count") or 0),
             itl_sum=float(raw.get("itl_sum") or 0),
             itl_count=float(raw.get("itl_count") or 0),
-            max_model_len=int(raw.get("max_model_len") or MAX_MODEL_LEN),
+            kv_capacity_tokens=(
+                int(raw["kv_capacity_tokens"])
+                if raw.get("kv_capacity_tokens") is not None
+                else None
+            ),
             healthy=bool(raw.get("healthy", True)),
             from_engine=bool(raw.get("from_engine", False)),
         )
@@ -112,13 +119,30 @@ class Fleet:
         return sum(r.waiting for r in self.replicas)
 
     @property
+    def capacity_unknown(self) -> bool:
+        """True when usage is reported but NO healthy replica knows its pool size.
+
+        A free *fraction* without a pool *size* says nothing about how many
+        tokens fit, so admitting on it is guessing and should_shed refuses.
+
+        One replica failing to report must not take the fleet down, though:
+        while any replica knows its capacity, headroom_tokens simply counts
+        that one and the silent replica contributes nothing, which errs in the
+        safe direction.
+        """
+        healthy = [r for r in self.replicas if r.healthy]
+        reports_usage = any(r.kv_cache_usage is not None for r in healthy)
+        knows_capacity = any(r.kv_capacity_tokens for r in healthy)
+        return reports_usage and not knows_capacity
+
+    @property
     def headroom_tokens(self) -> float:
         total = 0.0
         for replica in self.replicas:
-            if replica.kv_cache_usage is None:
+            if replica.kv_cache_usage is None or not replica.kv_capacity_tokens:
                 continue
             free = max(0.0, 1.0 - replica.kv_cache_usage)
-            total += free * replica.max_model_len
+            total += free * replica.kv_capacity_tokens
         return total
 
     @property
@@ -138,6 +162,10 @@ class Fleet:
 
 def should_shed(fleet: Fleet, est_tokens: int) -> str | None:
     if not fleet.replicas or fleet.stale_for() > STALE_S:
+        return "no_signal"
+    # Fail loudly rather than guess. Unknown capacity means the control plane
+    # cannot judge headroom, which is what no_signal already means.
+    if fleet.capacity_unknown:
         return "no_signal"
     if fleet.kv_usage_max > KV_PRESSURE:
         return "kv_pressure"

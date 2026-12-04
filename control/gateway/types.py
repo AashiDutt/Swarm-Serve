@@ -9,7 +9,14 @@ STALE_S = 5.0
 KV_SATURATION = 0.80
 
 STICKY_OVERLAP = 0.8
-STICKY_TAU = 10_000
+# Sticky routing yields once a replica is this busy. The unit is REQUESTS:
+# router._sticky compares it against Snapshot.tokens_in_flight, which
+# pools._snapshot_from_sample sets to waiting + running, a count. The previous
+# value of 10_000 was a token-scale number, so the comparison was never true
+# and the escape valve never opened — every shared prefix pinned to one
+# replica no matter how deep its queue. That, not good routing, produced the
+# 88% sticky rate in the class 6 run.
+STICKY_TAU = 6
 
 PLAN_HIGH_WATER = 0.7
 
@@ -34,6 +41,12 @@ class Request:
     # Sampling the caller pinned. The gateway must forward it: a pinned
     # temperature that never reaches the engine is a silently unpinned run.
     sampling: dict | None = None
+
+    # True when the caller supplied a real token count. False means every gate
+    # below ran on the len//4 character heuristic. types.py cannot import
+    # metrics without a cycle, so provenance travels on the request and
+    # admission counts it.
+    tokens_measured: bool = False
 
     # How many leading messages form the shared prefix, under the caller's own
     # canonical ordering. None means "everything but the final message", which
@@ -110,6 +123,7 @@ def request_from_openai(payload: dict) -> Request:
         evict_after=bool(payload.get("kv_hop") and payload.get("kv_evict")),
         sampling=_sampling_from(payload),
         prefix_len=int(prefix_len) if prefix_len is not None else None,
+        tokens_measured=payload.get("prompt_tokens") is not None,
     )
 
 @dataclass
@@ -126,6 +140,8 @@ class Snapshot:
     waiting: int | None = None
     running: int | None = None
     prefix_tokens: dict[str, int] | None = None
+    # Measured KV pool size in tokens. None means not measured.
+    kv_capacity_tokens: int | None = None
 
     soak_weight: float = 1.0
 

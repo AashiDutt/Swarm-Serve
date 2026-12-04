@@ -61,6 +61,9 @@ def _fleet(*usages: float, waiting: float = 0, age: float = 0, now: float = 100.
             running=0,
             waiting=waiting,
             kv_cache_usage=usage,
+            # A replica that reports usage but not capacity is blind to the
+            # gateway, so these fixtures must model a measured pool.
+            kv_capacity_tokens=16384,
         )
         for i, usage in enumerate(usages)
     ]
@@ -86,10 +89,34 @@ def test_should_shed_matches_the_slide_rules() -> None:
     assert should_shed(_fleet(0.95), 10) == "kv_pressure"
     assert should_shed(_fleet(0.1, waiting=20), 10) == "queue_depth"
     tight = Fleet(
-        replicas=[ReplicaSample(pod_id="r0", scraped_at=100, kv_cache_usage=0.0, max_model_len=100)],
+        replicas=[
+            ReplicaSample(
+                pod_id="r0", scraped_at=100, kv_cache_usage=0.0, kv_capacity_tokens=100
+            )
+        ],
         now=100,
     )
     assert should_shed(tight, 101) == "no_headroom"
+
+    # Usage without a measured pool size is not a headroom figure, it is an
+    # absence of one. The control plane says so rather than guessing.
+    blind = Fleet(
+        replicas=[ReplicaSample(pod_id="r0", scraped_at=100, kv_cache_usage=0.1)],
+        now=100,
+    )
+    assert should_shed(blind, 10) == "no_signal"
+
+    # But one silent replica must not take the fleet down.
+    partial = Fleet(
+        replicas=[
+            ReplicaSample(pod_id="r0", scraped_at=100, kv_cache_usage=0.1),
+            ReplicaSample(
+                pod_id="r1", scraped_at=100, kv_cache_usage=0.1, kv_capacity_tokens=16384
+            ),
+        ],
+        now=100,
+    )
+    assert should_shed(partial, 10) is None
     healthy = _fleet(0.2)
     assert should_shed(healthy, 10) is None
     assert estimate_total(healthy, 100, 200) > 0

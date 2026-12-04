@@ -7,7 +7,7 @@ import urllib.request
 from typing import Any
 
 from control.router.kvbus import KVBus
-from control.gateway.signals import MAX_MODEL_LEN, ReplicaSample
+from control.gateway.signals import ReplicaSample
 from control.gateway.types import (
     KV_SATURATION,
     Request,
@@ -47,6 +47,28 @@ _COUNTER_SUM = {
 }
 
 
+def _kv_capacity_from_cache_config(line: str) -> float | None:
+    """KV pool size in tokens, from vllm:cache_config_info's labels.
+
+    The engine publishes num_gpu_blocks and block_size there. Their product is
+    the only honest capacity figure available over /metrics; max_model_len is
+    the length of one sequence, not the size of the pool.
+    """
+    labels = line[line.find("{") + 1 : line.rfind("}")]
+    found: dict[str, float] = {}
+    for part in labels.split(","):
+        key, _, val = part.partition("=")
+        key = key.strip()
+        if key in ("num_gpu_blocks", "block_size"):
+            try:
+                found[key] = float(val.strip().strip('"'))
+            except ValueError:
+                return None
+    if len(found) != 2 or found["num_gpu_blocks"] <= 0 or found["block_size"] <= 0:
+        return None
+    return found["num_gpu_blocks"] * found["block_size"]
+
+
 def parse_vllm_metrics(text: str) -> dict[str, float]:
     first: dict[str, float] = {}
     totals: dict[str, float] = {}
@@ -55,6 +77,11 @@ def parse_vllm_metrics(text: str) -> dict[str, float]:
         if not line or line.startswith("#"):
             continue
         name = line.split("{", 1)[0].split(" ", 1)[0]
+        if name == "vllm:cache_config_info" and "{" in line:
+            cap = _kv_capacity_from_cache_config(line)
+            if cap:
+                first.setdefault("__kv_capacity_tokens", cap)
+            continue
         try:
             value = float(line.rsplit(None, 1)[-1])
         except ValueError:
@@ -70,6 +97,8 @@ def parse_vllm_metrics(text: str) -> dict[str, float]:
     for src, dest in _COUNTER_SUM.items():
         if src in totals:
             out[dest] = totals[src]
+    if "__kv_capacity_tokens" in first:
+        out["kv_capacity_tokens"] = first["__kv_capacity_tokens"]
     usage = out.get("kv_cache_usage", out.get("gpu_cache_usage"))
     if usage is not None and usage > 1.0:
         usage = usage / 100.0
@@ -195,6 +224,7 @@ class FakeWorker:
             waiting=len(self._prefill_left),
             running=n,
             prefix_tokens=self.bus.prefixes_for(self.id),
+            kv_capacity_tokens=int(self.kv_capacity),
             soak_weight=self.soak_weight,
         )
 
@@ -449,7 +479,9 @@ def _sample_from_parsed(pod_id: str, parsed: dict[str, float], now: float) -> Re
         ttft_count=float(parsed.get("ttft_count") or 0),
         itl_sum=float(parsed.get("itl_sum") or 0),
         itl_count=float(parsed.get("itl_count") or 0),
-        max_model_len=MAX_MODEL_LEN,
+        kv_capacity_tokens=(
+            int(parsed["kv_capacity_tokens"]) if parsed.get("kv_capacity_tokens") else None
+        ),
         healthy=True,
         from_engine=True,
     )
@@ -475,5 +507,6 @@ def _snapshot_from_sample(sample: ReplicaSample, prefixes: dict[str, int], satur
         waiting=waiting_i,
         running=running_i,
         prefix_tokens=dict(prefixes) if prefixes else None,
+        kv_capacity_tokens=sample.kv_capacity_tokens,
         soak_weight=1.0,
     )

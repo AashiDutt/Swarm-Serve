@@ -234,7 +234,15 @@ def behavior_scale_both_pools() -> BehaviorResult:
 
 def behavior_slice_oom_no_overflow() -> BehaviorResult:
     METRICS.reset()
-    prefill, decode, _ = _fleet(kv=80)
+    # 250 tokens per replica, 500 across the fleet, against a 440-token
+    # request. Admission sees enough AGGREGATE headroom and lets it through;
+    # the single replica it lands on cannot hold it and raises SliceOOM.
+    #
+    # That gap is the point. Fleet headroom is not per-replica capacity, so
+    # admission cannot prevent every OOM, and slice_oom must therefore stay
+    # local rather than overflow. A smaller pool here would trip no_headroom
+    # at the door instead and the behaviour would never reach the engine.
+    prefill, decode, _ = _fleet(kv=250)
     gw = Gateway(Router(prefill, decode), tokens_per_min=10_000_000)
     backup = FakeOverflow()
     small = send(_req(0, prompt_tokens=16, max_new_tokens=4), gw, backup)
