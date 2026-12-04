@@ -2,9 +2,21 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
+import uuid
 from typing import Protocol
 
+from control.gateway.leases import (
+    ADMITTED,
+    EXPIRABLE,
+    EXPIRED,
+    HOLDING,
+    IN_FLIGHT,
+    RELEASED,
+    RESERVED,
+    Lease,
+)
 from control.gateway.signals import (
     Fleet,
     ReplicaSample,
@@ -17,6 +29,8 @@ QUEUE = "class6:queue"
 ARRIVALS = "class6:arrivals"
 PREFIX = "class6:prefix:"
 BUCKET = "class6:bucket:"
+LEASE = "class6:lease:"
+CAP = "class6:cap:"
 ERROR_CAP = 500
 ARRIVAL_WINDOW_S = 60.0
 
@@ -37,6 +51,12 @@ class SignalStore(Protocol):
     def note_arrival(self, now: float) -> float: ...
     def log_error(self, event: dict) -> None: ...
     def recent_errors(self, n: int = 50) -> list[dict]: ...
+    def reserve(self, worker_id: str, tokens: int, budget: int, ttl_s: float,
+                now: float) -> Lease | None: ...
+    def advance_lease(self, lease_id: str, to_state: str, now: float) -> Lease | None: ...
+    def release_lease(self, lease_id: str, now: float) -> bool: ...
+    def sweep_leases(self, now: float) -> int: ...
+    def held_tokens(self, worker_id: str) -> dict[str, int]: ...
     def reset(self) -> None: ...
 
 
@@ -48,6 +68,8 @@ class MemoryStore:
         self._queue: dict[str, dict] = {}
         self._arrivals: list[float] = []
         self._errors: list[dict] = []
+        self._leases: dict[str, dict] = {}
+        self._lease_lock = threading.Lock()
 
     def replace_fleet(self, samples: list[ReplicaSample]) -> None:
         self._fleet = {sample.pod_id: sample for sample in samples}
@@ -112,6 +134,68 @@ class MemoryStore:
 
     def recent_errors(self, n: int = 50) -> list[dict]:
         return [dict(event) for event in self._errors[:n]]
+
+
+    # ---- capacity leases (see control/gateway/leases.py) ----
+
+    def _held_locked(self, worker_id: str) -> dict[str, int]:
+        out = {RESERVED: 0, ADMITTED: 0, IN_FLIGHT: 0}
+        for row in self._leases.values():
+            if row["worker_id"] == worker_id and row["state"] in HOLDING:
+                out[row["state"]] += int(row["tokens"])
+        return out
+
+    def reserve(self, worker_id: str, tokens: int, budget: int, ttl_s: float,
+                now: float) -> Lease | None:
+        tokens = max(0, int(tokens))
+        # Check and reserve under one lock. Two agents reading the same
+        # snapshot cannot both be told yes.
+        with self._lease_lock:
+            held = sum(self._held_locked(worker_id).values())
+            if held + tokens > int(budget):
+                return None
+            lease_id = uuid.uuid4().hex
+            row = {
+                "id": lease_id,
+                "worker_id": worker_id,
+                "tokens": tokens,
+                "state": RESERVED,
+                "expires_at": now + float(ttl_s),
+            }
+            self._leases[lease_id] = row
+            return Lease(**row)
+
+    def advance_lease(self, lease_id: str, to_state: str, now: float) -> Lease | None:
+        with self._lease_lock:
+            row = self._leases.get(lease_id)
+            if row is None or row["state"] not in HOLDING:
+                return None
+            row["state"] = to_state
+            if to_state == IN_FLIGHT:
+                # Beyond the reach of the sweeper from here on.
+                row["expires_at"] = float("inf")
+            return Lease(**row)
+
+    def release_lease(self, lease_id: str, now: float) -> bool:
+        with self._lease_lock:
+            row = self._leases.get(lease_id)
+            if row is None or row["state"] not in HOLDING:
+                return False          # idempotent: already released or expired
+            row["state"] = RELEASED
+            return True
+
+    def sweep_leases(self, now: float) -> int:
+        with self._lease_lock:
+            n = 0
+            for row in self._leases.values():
+                if row["state"] in EXPIRABLE and float(row["expires_at"]) <= now:
+                    row["state"] = EXPIRED
+                    n += 1
+            return n
+
+    def held_tokens(self, worker_id: str) -> dict[str, int]:
+        with self._lease_lock:
+            return self._held_locked(worker_id)
 
     def reset(self) -> None:
         self.__init__()
@@ -212,11 +296,130 @@ class RedisStore:
         raw = self.redis.lrange(ERRORS, 0, max(0, n - 1))
         return [json.loads(line) for line in raw]
 
+
+    # ---- capacity leases (see control/gateway/leases.py) ----
+    #
+    # These run as Lua because check-and-reserve must be one step. A
+    # read-then-write would let two gateway workers both pass the same budget,
+    # which is the exact overbooking leases exist to prevent.
+
+    _RESERVE_LUA = """
+    local cap_key, lease_key_pre = KEYS[1], KEYS[2]
+    local worker, tokens, budget, expires, lease_id =
+        ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4]), ARGV[5]
+    local held = 0
+    for _, v in ipairs(redis.call('HVALS', cap_key)) do held = held + tonumber(v) end
+    if held + tokens > budget then return nil end
+    redis.call('HSET', cap_key, lease_id, tokens)
+    redis.call('HSET', lease_key_pre .. lease_id,
+               'id', lease_id, 'worker_id', worker, 'tokens', tokens,
+               'state', 'reserved', 'expires_at', expires)
+    return lease_id
+    """
+
+    _ADVANCE_LUA = """
+    local lease_key = KEYS[1]
+    local to_state, expires = ARGV[1], ARGV[2]
+    local state = redis.call('HGET', lease_key, 'state')
+    if not state then return nil end
+    if state ~= 'reserved' and state ~= 'admitted' and state ~= 'in_flight' then
+        return nil
+    end
+    redis.call('HSET', lease_key, 'state', to_state)
+    if to_state == 'in_flight' then
+        redis.call('HSET', lease_key, 'expires_at', expires)
+    end
+    return redis.call('HGET', lease_key, 'tokens')
+    """
+
+    _RELEASE_LUA = """
+    local lease_key, cap_key = KEYS[1], KEYS[2]
+    local lease_id = ARGV[1]
+    local state = redis.call('HGET', lease_key, 'state')
+    if not state then return 0 end
+    if state ~= 'reserved' and state ~= 'admitted' and state ~= 'in_flight' then
+        return 0
+    end
+    redis.call('HSET', lease_key, 'state', 'released')
+    redis.call('HDEL', cap_key, lease_id)
+    return 1
+    """
+
+    def _lua(self, body: str):
+        cached = getattr(self, "_lua_cache", None)
+        if cached is None:
+            cached = {}
+            self._lua_cache = cached
+        if body not in cached:
+            cached[body] = self.redis.register_script(body)
+        return cached[body]
+
+    def reserve(self, worker_id: str, tokens: int, budget: int, ttl_s: float,
+                now: float) -> Lease | None:
+        tokens = max(0, int(tokens))
+        lease_id = uuid.uuid4().hex
+        got = self._lua(self._RESERVE_LUA)(
+            keys=[CAP + worker_id, LEASE],
+            args=[worker_id, tokens, int(budget), now + float(ttl_s), lease_id],
+        )
+        if not got:
+            return None
+        return Lease(lease_id, worker_id, tokens, RESERVED, now + float(ttl_s))
+
+    def advance_lease(self, lease_id: str, to_state: str, now: float) -> Lease | None:
+        expires = "inf" if to_state == IN_FLIGHT else ""
+        got = self._lua(self._ADVANCE_LUA)(
+            keys=[LEASE + lease_id], args=[to_state, expires or "0"]
+        )
+        if got is None:
+            return None
+        row = self.redis.hgetall(LEASE + lease_id)
+        return Lease(
+            lease_id, row.get("worker_id", ""), int(float(row.get("tokens", 0))),
+            row.get("state", to_state), float(row.get("expires_at", 0) or 0),
+        )
+
+    def release_lease(self, lease_id: str, now: float) -> bool:
+        row = self.redis.hget(LEASE + lease_id, "worker_id")
+        if row is None:
+            return False
+        got = self._lua(self._RELEASE_LUA)(
+            keys=[LEASE + lease_id, CAP + row], args=[lease_id]
+        )
+        return bool(got)
+
+    def sweep_leases(self, now: float) -> int:
+        n = 0
+        for key in self.redis.scan_iter(LEASE + "*"):
+            row = self.redis.hgetall(key)
+            if row.get("state") not in EXPIRABLE:
+                continue
+            raw = row.get("expires_at", "0")
+            try:
+                expires = float(raw)
+            except ValueError:
+                continue
+            if expires <= now:
+                self.redis.hset(key, "state", EXPIRED)
+                self.redis.hdel(CAP + row.get("worker_id", ""), row.get("id", ""))
+                n += 1
+        return n
+
+    def held_tokens(self, worker_id: str) -> dict[str, int]:
+        out = {RESERVED: 0, ADMITTED: 0, IN_FLIGHT: 0}
+        for lease_id, tokens in self.redis.hgetall(CAP + worker_id).items():
+            state = self.redis.hget(LEASE + lease_id, "state")
+            if state in out:
+                out[state] += int(float(tokens))
+        return out
+
     def reset(self) -> None:
         keys = [FLEET, ERRORS, QUEUE, ARRIVALS]
         prefix_keys = list(self.redis.scan_iter(PREFIX + "*"))
         bucket_keys = list(self.redis.scan_iter(BUCKET + "*"))
-        self.redis.delete(*(keys + prefix_keys + bucket_keys))
+        lease_keys = list(self.redis.scan_iter(LEASE + "*"))
+        cap_keys = list(self.redis.scan_iter(CAP + "*"))
+        self.redis.delete(*(keys + prefix_keys + bucket_keys + lease_keys + cap_keys))
 
 
 _STORE: SignalStore | None = None
