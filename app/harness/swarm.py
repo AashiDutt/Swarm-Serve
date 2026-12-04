@@ -60,6 +60,7 @@ from tinyharness.tools.agent import AgentSlots
 from tinyharness.tools.base import Tool, ToolContext
 from tinyharness.tools.team import Board, TaskState, report, run_team
 
+from app.harness.budget import BudgetedUsageMeter
 from app.harness.policy import PlannedTask, SwarmPolicy, WorkItem, plan_tasks
 from control.gateway.leases import DEFAULT_TTL_S, Denied, Lease
 from control.store.cache import get_store
@@ -76,6 +77,10 @@ DEFERRED = "deferred"
 SPAWNED = "spawned"
 CANCELLED = "cancelled"
 TIMED_OUT = "capacity_timeout"
+#: Refused for want of budget. Distinct from DEFERRED on purpose: waiting
+#: frees capacity, but nothing refills a budget, so there is nothing to wait
+#: for and the teammate is never started.
+BUDGET_REFUSED = "budget_refused"
 
 
 class CapacityTimeout(RuntimeError):
@@ -144,6 +149,7 @@ class SwarmStats:
     deferral_seconds: float = 0.0
     cancelled_total: int = 0
     capacity_timeout_total: int = 0
+    budget_refused_total: int = 0
     token_estimate_fallback_total: int = 0
 
 
@@ -171,8 +177,8 @@ class SwarmRun:
         is the more informative answer.
         """
         cap = self.capacity_state.get(task_id, PENDING)
-        if cap == CANCELLED:
-            return CANCELLED
+        if cap in (CANCELLED, BUDGET_REFUSED):
+            return cap
         board_status = self.board.tasks[task_id].status
         if board_status in ("done", "failed", "skipped"):
             return board_status
@@ -199,6 +205,7 @@ class SwarmController:
         estimate_tokens: Callable[[str], int] | None = None,
         poll_s: float = POLL_S,
         stats: SwarmStats | None = None,
+        budget: BudgetedUsageMeter | None = None,
     ) -> None:
         self.policy = policy
         self.agents = agents
@@ -206,6 +213,7 @@ class SwarmController:
         self.capacity = capacity
         self.poll_s = poll_s
         self.stats = stats or SwarmStats()
+        self.budget = budget
         self.slots = AgentSlots(limit=policy.active_cap)
         self._estimate_tokens = estimate_tokens
         self._live: dict[str, asyncio.Future[str]] = {}
@@ -289,6 +297,8 @@ class SwarmController:
         run = self.run_state
         if task_id in self._cancelled:
             return self._cancel_result(task_id)
+        if (refusal := self._budget_refusal(task_id, prompt)) is not None:
+            return refusal
 
         lease = await self._acquire(task_id, prompt)
         if run is not None:
@@ -349,6 +359,27 @@ class SwarmController:
                     f"{self.policy.defer_timeout_s:g}s (short {grant.shortfall} tokens)"
                 )
             await asyncio.sleep(self.poll_s)
+
+    def _budget_refusal(self, task_id: str, prompt: str) -> str | None:
+        """Refuse a teammate the budget cannot pay for, before it spawns.
+
+        Reported as a result rather than raised, so the run says what it did
+        not do instead of looking as though it finished the whole task.
+        """
+        if self.budget is None:
+            return None
+        estimate = self.estimate_tokens(prompt)
+        if not (self.budget.exhausted or self.budget.would_exceed(estimate)):
+            return None
+        event = self.budget.refuse(task_id, estimate)
+        self.stats.budget_refused_total += 1
+        if (run := self.run_state) is not None:
+            run.capacity_state[task_id] = BUDGET_REFUSED
+        return (
+            f"not started: the {event['scope']} token budget has "
+            f"{event['remaining_tokens']} left and this teammate needs about "
+            f"{estimate}"
+        )
 
     # ---- cancellation -----------------------------------------------------
 
@@ -419,6 +450,8 @@ class SwarmController:
             "deferral_seconds": round(self.stats.deferral_seconds, 4),
             "cancelled_total": self.stats.cancelled_total,
             "capacity_timeout_total": self.stats.capacity_timeout_total,
+            "budget_refused_total": self.stats.budget_refused_total,
+            "budget": self.budget.snapshot() if self.budget else None,
             "token_estimate_fallback_total": self.stats.token_estimate_fallback_total,
         }
 
