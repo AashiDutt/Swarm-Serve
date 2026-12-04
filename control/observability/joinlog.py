@@ -1,0 +1,108 @@
+"""The request-level half of the trace join.
+
+§12 of the plan is explicit: **do not build a trace system.** TinyHarness
+already writes an append-only JSONL trace per session with
+session/turn/step/agent/model_call correlation, `ttft_ms` and `duration_ms`
+measured. This file adds the one thing that trace cannot know - which replica
+served the call, what the gateway decided, and why - keyed by the same
+`X-Agent-ID`.
+
+What it deliberately does **not** do:
+
+* It does not carry GPU utilisation or any per-request GPU figure. Per-request
+  GPU attribution is never claimed (acceptance criterion 15). Infrastructure
+  stays in Prometheus, where it is a fleet-level time series.
+* It does not go into Prometheus. One label per request would be unbounded
+  cardinality, and a counter cannot answer "which agent asked".
+* It does not reconstruct the agent trace. A line here is useless on its own
+  and is meant to be joined.
+
+One line per request, flushed as it is written, so a killed run loses at most
+the line in flight.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from pathlib import Path
+from typing import Any
+
+#: Schema version. A reader that does not recognise it should refuse to join
+#: rather than silently mis-key.
+SCHEMA = "orch-join-1"
+
+
+class JoinLog:
+    """Append-only JSONL. One instance per process; writes are serialised."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._header_written = self.path.exists() and self.path.stat().st_size > 0
+        self.unattributed = 0
+
+    def _write(self, event: dict[str, Any]) -> None:
+        line = json.dumps(event, sort_keys=True, default=str)
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+
+    def record(
+        self,
+        req: Any,
+        *,
+        status: int,
+        reason: str | None,
+        pod: str | None,
+        gateway_s: float,
+        estimate_s: float | None = None,
+    ) -> None:
+        """Record one gateway decision.
+
+        Called for every request on every path, admitted or shed, so that
+        "every inference call provably passed guard, admit, place and queue"
+        can be checked from the artefact instead of asserted in prose.
+        """
+        with self._lock:
+            if not self._header_written:
+                self._write({"schema": SCHEMA, "header": True, "join_key": "agent_id",
+                             "note": "Join to the TinyHarness agent trace on agent_id. "
+                                     "No per-request GPU attribution is recorded or claimed."})
+                self._header_written = True
+
+            identity = getattr(req, "identity", None)
+            event: dict[str, Any] = {
+                "request_id": getattr(req, "id", None),
+                "tenant": getattr(req, "tenant", None),
+                "priority": getattr(req, "priority", None),
+                "prompt_tokens": getattr(req, "prompt_tokens", None),
+                "tokens_measured": getattr(req, "tokens_measured", None),
+                "max_new_tokens": getattr(req, "max_new_tokens", None),
+                "prefix_hash": getattr(req, "prefix_hash", None),
+                "status": int(status),
+                "reason": reason,
+                "pod": pod,
+                "gateway_s": round(float(gateway_s), 6),
+                "estimate_s": None if estimate_s is None else round(float(estimate_s), 4),
+                "attributed": identity is not None,
+            }
+            if identity is not None:
+                event.update(identity.to_event())
+            else:
+                self.unattributed += 1
+                event["agent_id"] = None
+                event["unattributable"] = "no X-Agent-ID header; this call cannot be joined"
+            self._write(event)
+
+
+def from_env() -> JoinLog | None:
+    """Build a join log when `ORCH_JOIN_LOG` names one. Otherwise None.
+
+    Off by default: a unit test must not append to a run's artefact.
+    """
+    path = os.environ.get("ORCH_JOIN_LOG", "").strip()
+    return JoinLog(path) if path else None

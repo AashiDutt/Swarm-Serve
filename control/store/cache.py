@@ -31,6 +31,7 @@ PREFIX = "class6:prefix:"
 BUCKET = "class6:bucket:"
 LEASE = "class6:lease:"
 CAP = "class6:cap:"
+LEASE_COUNTS = "class6:lease:counts"
 ERROR_CAP = 500
 ARRIVAL_WINDOW_S = 60.0
 
@@ -57,6 +58,8 @@ class SignalStore(Protocol):
     def release_lease(self, lease_id: str, now: float) -> bool: ...
     def sweep_leases(self, now: float) -> int: ...
     def held_tokens(self, worker_id: str) -> dict[str, int]: ...
+    def lease_transitions(self) -> dict[str, int]: ...
+    def lease_workers(self) -> list[str]: ...
     def reset(self) -> None: ...
 
 
@@ -69,6 +72,7 @@ class MemoryStore:
         self._arrivals: list[float] = []
         self._errors: list[dict] = []
         self._leases: dict[str, dict] = {}
+        self._lease_counts: dict[str, int] = {}
         self._lease_lock = threading.Lock()
 
     def replace_fleet(self, samples: list[ReplicaSample]) -> None:
@@ -142,6 +146,14 @@ class MemoryStore:
 
     # ---- capacity leases (see control/gateway/leases.py) ----
 
+    def _count(self, state: str) -> None:
+        """Cumulative transition count, incremented under the lease lock.
+
+        In memory this is exact, because it happens inside the same critical
+        section as the transition it counts.
+        """
+        self._lease_counts[state] = self._lease_counts.get(state, 0) + 1
+
     def _held_locked(self, worker_id: str) -> dict[str, int]:
         out = {RESERVED: 0, ADMITTED: 0, IN_FLIGHT: 0}
         for row in self._leases.values():
@@ -167,6 +179,7 @@ class MemoryStore:
                 "expires_at": now + float(ttl_s),
             }
             self._leases[lease_id] = row
+            self._count(RESERVED)
             return Lease(**row)
 
     def advance_lease(self, lease_id: str, to_state: str, now: float) -> Lease | None:
@@ -175,6 +188,7 @@ class MemoryStore:
             if row is None or row["state"] not in HOLDING:
                 return None
             row["state"] = to_state
+            self._count(to_state)
             if to_state == IN_FLIGHT:
                 # Beyond the reach of the sweeper from here on.
                 row["expires_at"] = float("inf")
@@ -186,6 +200,7 @@ class MemoryStore:
             if row is None or row["state"] not in HOLDING:
                 return False          # idempotent: already released or expired
             row["state"] = RELEASED
+            self._count(RELEASED)
             return True
 
     def sweep_leases(self, now: float) -> int:
@@ -194,12 +209,27 @@ class MemoryStore:
             for row in self._leases.values():
                 if row["state"] in EXPIRABLE and float(row["expires_at"]) <= now:
                     row["state"] = EXPIRED
+                    self._count(EXPIRED)
                     n += 1
             return n
 
     def held_tokens(self, worker_id: str) -> dict[str, int]:
         with self._lease_lock:
             return self._held_locked(worker_id)
+
+    def lease_transitions(self) -> dict[str, int]:
+        with self._lease_lock:
+            return dict(self._lease_counts)
+
+    def lease_workers(self) -> list[str]:
+        """Workers that hold, or have held, a lease.
+
+        Every worker seen, not only those holding tokens now, so a gauge that
+        has fallen to zero keeps being reported. A series that disappears looks
+        like a scrape failure.
+        """
+        with self._lease_lock:
+            return sorted({str(row["worker_id"]) for row in self._leases.values()})
 
     def reset(self) -> None:
         self.__init__()
@@ -377,6 +407,20 @@ class RedisStore:
             cached[body] = self.redis.register_script(body)
         return cached[body]
 
+    def _count(self, state: str) -> None:
+        """Cumulative transition count.
+
+        Counted in Python, after the Lua returned, rather than inside the
+        script. The script is the thing that must be atomic and it is the
+        thing that cannot be tested without a real Redis; a monitoring counter
+        does not need to be atomic with the transition it counts, and getting
+        one line of Lua wrong would break reservations outright. The cost is a
+        one-count under-report if the process dies between the transition and
+        this call, which is acceptable for a counter and would not be
+        acceptable for the lease itself.
+        """
+        self.redis.hincrby(LEASE_COUNTS, state, 1)
+
     def reserve(self, worker_id: str, tokens: int, budget: int, ttl_s: float,
                 now: float) -> Lease | None:
         tokens = max(0, int(tokens))
@@ -387,6 +431,7 @@ class RedisStore:
         )
         if not got:
             return None
+        self._count(RESERVED)
         return Lease(lease_id, worker_id, tokens, RESERVED, now + float(ttl_s))
 
     def advance_lease(self, lease_id: str, to_state: str, now: float) -> Lease | None:
@@ -396,6 +441,7 @@ class RedisStore:
         )
         if got is None:
             return None
+        self._count(to_state)
         row = self.redis.hgetall(LEASE + lease_id)
         return Lease(
             lease_id, row.get("worker_id", ""), int(float(row.get("tokens", 0))),
@@ -409,6 +455,8 @@ class RedisStore:
         got = self._lua(self._RELEASE_LUA)(
             keys=[LEASE + lease_id, CAP + row], args=[lease_id]
         )
+        if got:
+            self._count(RELEASED)
         return bool(got)
 
     def sweep_leases(self, now: float) -> int:
@@ -425,6 +473,7 @@ class RedisStore:
             if expires <= now:
                 self.redis.hset(key, "state", EXPIRED)
                 self.redis.hdel(CAP + row.get("worker_id", ""), row.get("id", ""))
+                self._count(EXPIRED)
                 n += 1
         return n
 
@@ -436,8 +485,17 @@ class RedisStore:
                 out[state] += int(float(tokens))
         return out
 
+    def lease_transitions(self) -> dict[str, int]:
+        raw = self.redis.hgetall(LEASE_COUNTS) or {}
+        return {str(k): int(v) for k, v in raw.items()}
+
+    def lease_workers(self) -> list[str]:
+        return sorted(
+            str(key)[len(CAP):] for key in self.redis.scan_iter(CAP + "*")
+        )
+
     def reset(self) -> None:
-        keys = [FLEET, ERRORS, QUEUE, ARRIVALS]
+        keys = [FLEET, ERRORS, QUEUE, ARRIVALS, LEASE_COUNTS]
         prefix_keys = list(self.redis.scan_iter(PREFIX + "*"))
         bucket_keys = list(self.redis.scan_iter(BUCKET + "*"))
         lease_keys = list(self.redis.scan_iter(LEASE + "*"))

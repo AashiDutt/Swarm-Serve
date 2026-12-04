@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import time
+from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from control.router.router import Router, infer_capability
 from control.gateway.admission import Gateway
 from control.gateway.metrics import METRICS, Metrics
 from control.router.pools import build_pools
+from control.gateway.identity import from_headers as identity_from_headers
 from control.gateway.types import request_from_openai
 from control.store.cache import get_store
 
@@ -21,6 +24,27 @@ def prepare_chat(payload: dict) -> tuple[int, dict]:
     if not edge.ok:
         return edge.status, {"error": {"type": edge.reason, "message": edge.message}}
     return 200, edge.payload
+
+def _guard_subject(payload: dict, headers: object | None) -> SimpleNamespace:
+    """The little that is known about a request the guard refused.
+
+    A call stopped at the guard never reaches `Gateway.handle`, so it would
+    otherwise be recorded nowhere, and "every inference call provably passed
+    guard, admit, place and queue" could not be checked for the calls that
+    did not get past the first stage. The guard rejected the body, so most
+    fields are genuinely unknown and stay null rather than being guessed.
+    """
+    return SimpleNamespace(
+        id=str(payload.get("id") or payload.get("user") or "http"),
+        tenant=str(payload.get("tenant") or payload.get("user") or "lab"),
+        priority=payload.get("priority"),
+        prompt_tokens=None,
+        tokens_measured=None,
+        max_new_tokens=None,
+        prefix_hash=None,
+        identity=identity_from_headers(headers),
+    )
+
 
 def _assistant_text(body: dict) -> str:
     if body.get("error"):
@@ -123,8 +147,19 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(n)
         payload = json.loads(raw or b"{}")
+        t0 = time.perf_counter()
+        refused = dict(payload)
         status, payload = prepare_chat(payload)
         if status != 200:
+            if (log := getattr(self.gateway, "join_log", None)) is not None:
+                reason = (payload.get("error") or {}).get("type")
+                log.record(
+                    _guard_subject(refused, self.headers),
+                    status=status,
+                    reason=reason,
+                    pod=None,
+                    gateway_s=time.perf_counter() - t0,
+                )
             body = json.dumps(payload).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -141,7 +176,9 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        req = request_from_openai(payload)
+        # The identity headers are the join key; they live on the request,
+        # not in the body, because TinyHarness sends them as headers.
+        req = request_from_openai(payload, self.headers)
         req.capability = infer_capability(payload) if not req.capability else req.capability
         resp = self.overflow.send(req)
         if payload.get("stream") and resp.status == 200:

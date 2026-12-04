@@ -10,3 +10,8 @@ __pycache__/
 .DS_Store
 # large runtime artefacts; summaries and scrapes are committed
 metrics/traces/*.jsonl
+# Dry-run artefacts. They are stamped `synthetic: true`, and a synthetic file
+# in git eventually gets read as a measurement.
+metrics/*.json
+metrics/scrapes/*.jsonl
+metrics/arms/*.jsonl

@@ -38,6 +38,61 @@ LATENCY_BUCKETS = (
 
 STAGES = ("gateway", "pick", "local", "overflow", "e2e")
 
+LEASE_STATES = ("reserved", "admitted", "in_flight", "released", "expired")
+
+
+def lease_lines() -> list[str]:
+    """The three lease series §7 of the plan requires.
+
+    Read from the store at scrape time rather than mirrored in this process:
+    there can be more than one gateway worker, and a per-process mirror would
+    report a fraction of the fleet's leases as the whole of it.
+
+    `orch_capacity_reserved_tokens` and `orch_capacity_inflight_tokens` are
+    separate series on purpose. Admission subtracts both from headroom, and
+    acceptance criterion 6 is that they are counted once each; two gauges that
+    sum to the held total is what makes double accounting visible rather than
+    plausible.
+    """
+    from control.store.cache import get_store
+
+    store = get_store()
+    counts = store.lease_transitions() if hasattr(store, "lease_transitions") else {}
+    workers = store.lease_workers() if hasattr(store, "lease_workers") else []
+    lines = [
+        "# HELP orch_capacity_lease_total Capacity lease transitions by the state"
+        " entered",
+        "# TYPE orch_capacity_lease_total counter",
+    ]
+    for state in LEASE_STATES:
+        lines.append(
+            f'orch_capacity_lease_total{{state="{state}"}} {int(counts.get(state, 0))}'
+        )
+    reserved = [
+        "# HELP orch_capacity_reserved_tokens Tokens held by leases not yet in"
+        " flight (reserved plus admitted)",
+        "# TYPE orch_capacity_reserved_tokens gauge",
+    ]
+    inflight = [
+        "# HELP orch_capacity_inflight_tokens Tokens held by requests now"
+        " generating. A TTL never reclaims these",
+        "# TYPE orch_capacity_inflight_tokens gauge",
+    ]
+    if not workers:
+        # A metric with no series looks like a broken exporter. Say zero.
+        reserved.append('orch_capacity_reserved_tokens{pod=""} 0')
+        inflight.append('orch_capacity_inflight_tokens{pod=""} 0')
+    for worker in workers:
+        held = store.held_tokens(worker)
+        waiting = int(held.get("reserved", 0)) + int(held.get("admitted", 0))
+        reserved.append(f'orch_capacity_reserved_tokens{{pod="{worker}"}} {waiting}')
+        inflight.append(
+            f'orch_capacity_inflight_tokens{{pod="{worker}"}} '
+            f'{int(held.get("in_flight", 0))}'
+        )
+    return lines + reserved + inflight
+
+
 class Histogram:
     def __init__(self, buckets: tuple[float, ...] = LATENCY_BUCKETS) -> None:
         self.buckets = buckets
@@ -92,6 +147,10 @@ class Metrics:
         # than a token count the caller measured. Every admission decision
         # rests on this number, so its provenance has to be visible.
         self.token_estimate_fallback_total = 0
+        # Requests that arrived with no X-Agent-ID. They cannot be joined to
+        # any agent trace, so this is the honest denominator for acceptance
+        # criterion 1 rather than a number that is assumed to be zero.
+        self.requests_unattributed_total = 0
         self.place_total: dict[str, int] = defaultdict(int)
         self.latency: dict[str, Histogram] = {stage: Histogram() for stage in STAGES}
         self.replicas: dict[str, list[Snapshot]] = {"prefill": [], "decode": []}
@@ -101,6 +160,9 @@ class Metrics:
 
     def inc_token_estimate_fallback(self) -> None:
         self.token_estimate_fallback_total += 1
+
+    def inc_unattributed(self) -> None:
+        self.requests_unattributed_total += 1
 
     def inc_shed(self, reason: str, code: int) -> None:
         if reason not in SHED_REASONS:
@@ -228,6 +290,10 @@ class Metrics:
             " len//4 character heuristic because the caller sent no token count",
             "# TYPE orch_token_estimate_fallback_total counter",
             f"orch_token_estimate_fallback_total {self.token_estimate_fallback_total}",
+            "# HELP orch_requests_unattributed_total Requests with no X-Agent-ID,"
+            " which cannot be joined to any agent trace",
+            "# TYPE orch_requests_unattributed_total counter",
+            f"orch_requests_unattributed_total {self.requests_unattributed_total}",
             "# TYPE orch_place_total counter",
         ]
         if not self.place_total:
@@ -274,6 +340,7 @@ class Metrics:
                     lines.append(f'orch_replica_active_requests{{{labels}}} {snap.active_requests}')
         if not any_replica:
             lines.append('orch_replica_healthy{pool="prefill",pod="none"} 0')
+        lines += lease_lines()
         return "\n".join(lines) + "\n"
 
 METRICS = Metrics()

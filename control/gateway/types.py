@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
+from control.gateway.identity import Identity, from_headers as identity_from_headers
+from control.gateway.tokens import prompt_tokens as count_prompt_tokens
 from typing import Protocol
 
 STALE_S = 5.0
@@ -47,6 +49,11 @@ class Request:
     # metrics without a cycle, so provenance travels on the request and
     # admission counts it.
     tokens_measured: bool = False
+
+    # Who asked: the calling agent, from the X-Agent-* headers. None when the
+    # caller sent none (a load generator, a smoke test, a hand-written curl),
+    # which means this call cannot be joined to any agent trace.
+    identity: Identity | None = None
 
     # How many leading messages form the shared prefix, under the caller's own
     # canonical ordering. None means "everything but the final message", which
@@ -101,17 +108,26 @@ def _sampling_from(payload: dict) -> dict | None:
     picked = {k: payload[k] for k in SAMPLING_KEYS if payload.get(k) is not None}
     return picked or None
 
-def request_from_openai(payload: dict) -> Request:
+def request_from_openai(payload: dict, headers: object | None = None) -> Request:
+    """Build a Request from an OpenAI-shaped body, plus the identity headers.
+
+    `headers` is optional so that every existing caller (tests, the load
+    generator, the overflow smoke) keeps working unchanged; those callers have
+    no agent, and the Request says so rather than guessing.
+    """
     text = _message_text(payload)
     prefix = payload.get("prefix_hash") or (
         hashlib.sha256(text[:256].encode("utf-8")).hexdigest()[:16] if text else None
     )
     prefix_len = payload.get("prefix_len")
+    # (tokens, measured). False means every gate below ran on the len//4
+    # heuristic, and admission counts that.
+    _counted = count_prompt_tokens(payload, text)
     return Request(
         id=str(payload.get("id") or payload.get("user") or "http"),
         arrival_t=float(payload.get("arrival_t") or 0.0),
         priority=int(payload.get("priority", 1)),
-        prompt_tokens=estimate_prompt_tokens(payload),
+        prompt_tokens=_counted[0],
         max_new_tokens=int(payload.get("max_tokens", payload.get("max_new_tokens", 512))),
         prefix_hash=prefix,
         timeout_s=float(payload.get("timeout_s", 30)),
@@ -123,7 +139,8 @@ def request_from_openai(payload: dict) -> Request:
         evict_after=bool(payload.get("kv_hop") and payload.get("kv_evict")),
         sampling=_sampling_from(payload),
         prefix_len=int(prefix_len) if prefix_len is not None else None,
-        tokens_measured=payload.get("prompt_tokens") is not None,
+        tokens_measured=_counted[1],
+        identity=identity_from_headers(headers),
     )
 
 @dataclass

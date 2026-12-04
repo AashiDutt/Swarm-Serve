@@ -15,6 +15,7 @@ from control.gateway.signals import (
     should_shed,
 )
 from control.router.router import Router
+from control.observability.joinlog import JoinLog, from_env as joinlog_from_env
 from control.gateway.types import Request, Response, Shed, SliceOOM, Snapshot
 from control.store.cache import get_store
 
@@ -38,8 +39,13 @@ class Gateway:
         router: Router,
         tokens_per_min: int | None = None,
         tenant_tokens: dict[str, int] | None = None,
+        join_log: JoinLog | None = None,
     ) -> None:
         self.router = router
+        # Off unless a run asks for it (ORCH_JOIN_LOG). A unit test must not
+        # append to a run's artefact.
+        self.join_log = join_log if join_log is not None else joinlog_from_env()
+        self._estimate: float | None = None
         if tokens_per_min is None:
             # Per-tenant policy, with a default for anyone unlisted.
             self.tokens_per_min = DEFAULT_TOKENS_PER_MIN
@@ -60,7 +66,41 @@ class Gateway:
         METRICS.refresh_from_router(self.router)
 
     def handle(self, req: Request) -> Response:
+        """Admit, place and queue one request, recording the join line once.
+
+        The decision logic is `_decide`. This wrapper exists so that the
+        request-level record is written on **every** path - admitted, shed,
+        queued out, worker unreachable - from one place. Threading the write
+        through six return statements is how one of them silently stops being
+        recorded, and then "every inference call provably passed guard, admit,
+        place and queue" becomes a claim rather than a check.
+        """
         t0 = time.perf_counter()
+        self._estimate = None
+        try:
+            resp = self._decide(req, t0)
+        finally:
+            pass
+        if self.join_log is not None:
+            handoff = getattr(resp, "handoff", None)
+            pod = None
+            if handoff is not None:
+                pod = getattr(getattr(handoff, "decode", None), "id", None) or getattr(
+                    getattr(handoff, "prefill", None), "id", None
+                )
+            self.join_log.record(
+                req,
+                status=resp.status,
+                reason=getattr(resp, "reason", None),
+                pod=pod,
+                gateway_s=time.perf_counter() - t0,
+                estimate_s=self._estimate,
+            )
+        if getattr(req, "identity", None) is None:
+            METRICS.inc_unattributed()
+        return resp
+
+    def _decide(self, req: Request, t0: float) -> Response:
         now = time.time()
         METRICS.inc_requests()
         if not req.tokens_measured:
@@ -70,6 +110,7 @@ class Gateway:
 
         fleet = self._publish_fleet(now)
         estimate = estimate_total(fleet, req.prompt_tokens, req.max_new_tokens) if fleet.replicas else None
+        self._estimate = estimate
         if fleet.replicas:
             reason = should_shed(fleet, req.prompt_tokens + req.max_new_tokens)
             if reason is None and estimate is not None and estimate > req.timeout_s:

@@ -1,0 +1,46 @@
+# The gateway redirect. Config only: nothing in TinyHarness is patched to make
+# this work. `base_url`, `send_ids`, `extra_headers` and `extra_body` are all
+# fields TinyHarness already has (tinyharness/llm/providers.py), and
+# `llm/providers.py` documents self-hosted endpoints as first-class.
+#
+# Copy the tables into ~/.tinyharness/config.toml, or load this file directly
+# with `app.harness.provider.load_providers()`.
+#
+# TWO PROVIDERS, ONE ENDPOINT. They differ only in which tenant they claim.
+# Defect 6 was one token bucket for the whole fleet; the fix is per-tenant, and
+# it only means anything if the optimizer's own benchmarking traffic is a
+# different tenant from the interactive traffic whose SLO is being measured.
+# So the optimizer runs as `batch` and is the traffic that gets shed first.
+
+[providers.gateway]
+label = "TinyHarness gateway (interactive)"
+base_url = "http://127.0.0.1:8080/v1"
+api = "chat"
+# Empty on purpose: the gateway is ours and needs no key. A non-empty value
+# here would send the lab looking for a secret that does not exist.
+api_key_env = ""
+# The join key. Sends X-Session-ID, X-Agent-ID, X-Parent-Agent-ID,
+# X-Agent-Role, X-Agent-Name and X-Task on every call. Without this the
+# request-level and agent-level traces cannot be joined at all.
+send_ids = true
+# The policy a run is executing under. Static per run, which is correct: one
+# run has one policy, and the harness never changes policy mid-task.
+extra_headers = { "X-Policy-Version" = "v1" }
+# Sampling is PINNED here rather than by patching the client: extra_body is
+# deep-merged into every request (llm/client.py `_merge`). `seed` matters as
+# much as temperature - an unseeded run is not reproducible even at
+# temperature 0, because continuous batching changes the reduction order.
+#
+# `tenant` and `priority` are read by the gateway, not by vLLM. Lower priority
+# wins under vLLM's `priority` scheduling policy, so interactive traffic sits
+# at 0 and batch traffic behind it.
+extra_body = { temperature = 0.2, top_p = 0.9, seed = 0, tenant = "interactive", priority = 0 }
+
+[providers.gateway_batch]
+label = "TinyHarness gateway (optimizer, batch tenant)"
+base_url = "http://127.0.0.1:8080/v1"
+api = "chat"
+api_key_env = ""
+send_ids = true
+extra_headers = { "X-Policy-Version" = "v1" }
+extra_body = { temperature = 0.2, top_p = 0.9, seed = 0, tenant = "batch", priority = 1 }
