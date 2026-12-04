@@ -62,6 +62,7 @@ from tinyharness.tools.team import Board, TaskState, report, run_team
 
 from app.harness.budget import BudgetedUsageMeter
 from app.harness.policy import PlannedTask, SwarmPolicy, WorkItem, plan_tasks
+from app.harness.versioning import HarnessPolicy
 from control.gateway.leases import DEFAULT_TTL_S, Denied, Lease
 from control.store.cache import get_store
 
@@ -206,6 +207,7 @@ class SwarmController:
         poll_s: float = POLL_S,
         stats: SwarmStats | None = None,
         budget: BudgetedUsageMeter | None = None,
+        trace: HarnessPolicy | None = None,
     ) -> None:
         self.policy = policy
         self.agents = agents
@@ -214,6 +216,9 @@ class SwarmController:
         self.poll_s = poll_s
         self.stats = stats or SwarmStats()
         self.budget = budget
+        # Names the policy in every trace record the run writes. TinyHarness's
+        # transcript does the writing; this only says which policy caused it.
+        self.trace = trace
         self.slots = AgentSlots(limit=policy.active_cap)
         self._estimate_tokens = estimate_tokens
         self._live: dict[str, asyncio.Future[str]] = {}
@@ -255,8 +260,10 @@ class SwarmController:
         request: str = "",
     ) -> str:
         run = self.plan(goal, work, context=context, request=request)
+        traced = self.trace.traced() if self.trace is not None else contextlib.nullcontext()
         try:
-            await run_team(run.board, self.agents, self._spawn, ctx, slots=self.slots)
+            with traced:
+                await run_team(run.board, self.agents, self._spawn, ctx, slots=self.slots)
         finally:
             self._release_all(run)
         return report(run.board)
@@ -438,7 +445,7 @@ class SwarmController:
         """Totals and the three distinct counts, for the dashboard."""
         run = self.run_state
         return {
-            "policy_version": self.policy.version,
+            "policy_version": self.trace.version if self.trace else self.policy.version,
             "topology": self.policy.topology,
             "total_agents": run.total_agents if run else 0,
             "active_cap": self.policy.active_cap,
