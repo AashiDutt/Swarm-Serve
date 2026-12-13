@@ -259,8 +259,10 @@ Each is locked out by §2 of the plan or by the single-node topology.
 
 The scale-out half of Week 7 does not apply to one node. The scale-up half
 does, and it carries one unverified assumption: whether these two A6000 cards
-have an NVLink bridge. Without one they communicate over PCIe at roughly
-64 GB/s, not 900 GB/s. That decides whether the P/D stretch is worth
+have an NVLink bridge. With one, the two cards exchange data at about
+112 GB/s. Without one, they use PCIe 4.0 at about 64 GB/s. Neither figure is
+the 900 GB/s of an H100, which is the number the deck's fabric table quotes.
+This decides whether the P/D stretch is worth
 attempting at all, because the deck is explicit that disaggregation on a slow
 interconnect is worse than no disaggregation. Check it with
 `nvidia-smi nvlink -s` in P1, before spending a stretch hour on it.
