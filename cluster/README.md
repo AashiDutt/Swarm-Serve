@@ -1,5 +1,8 @@
 # cluster/
 
+> One GPU now holds both workers (PLAN.md). The engine manifests still say one
+> GPU each. Layer 7 changes them.
+
 Two separately named boxes, and the files that pin them.
 
 | path | what it is |
@@ -28,7 +31,7 @@ activation and graph space, so two profiles would differ in more than the one
 variable under study.
 
 So the KV pool is set directly with `--num-gpu-blocks-override`, and
-utilisation stays at 0.85 in all three profiles. The memory layout is then
+utilisation stays at 0.425 per worker, with 32 seats, in all three profiles. The memory layout is then
 identical and the KV pool is the only difference.
 
 **This is an unverified assumption.** A flag the engine accepts and ignores

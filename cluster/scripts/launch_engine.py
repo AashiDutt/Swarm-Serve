@@ -49,8 +49,8 @@ PROFILE_SOURCE = {
     "num-gpu-blocks-override": "kv_blocks",
 }
 
-#: Flags whose zero means "omit", not "missing". `kv_blocks = 0` is the
-#: correct value for the normal profile: no override, the engine's own pool.
+#: Flags whose zero means "omit", not "missing". `kv_blocks = 0` is a first
+#: launch, before any pool was measured; every derived profile sets it.
 OPTIONAL_WHEN_ZERO = frozenset({"num-gpu-blocks-override"})
 
 

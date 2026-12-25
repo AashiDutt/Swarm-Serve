@@ -1,4 +1,5 @@
-# The three GPU resource profiles. SKELETON: every number below is UNMEASURED.
+# The three GPU resource profiles, PER WORKER. Two workers share one GPU.
+# SKELETON: every number below is UNMEASURED.
 #
 # Scarcity is created deliberately and measured, not hoped for. So these are
 # derived from `metrics/calibration.json` on the box, by
@@ -21,11 +22,11 @@
 # one variable under study.
 #
 # So the pool is set directly with `--num-gpu-blocks-override`, and
-# utilisation stays at 0.85 for all three profiles. The memory layout is then
-# identical across profiles and the KV pool is the only thing that differs,
+# utilisation stays at 0.425 per worker (0.85 of the card) and seats at 32.
+# The memory layout is then identical across profiles and the KV pool is the only thing that differs,
 # which is what makes E3 and E4 across profiles a comparison rather than
-# three unrelated runs. `kv_blocks = 0` means "no override": the normal
-# profile is the engine's own full pool, which is what it is measured as.
+# three unrelated runs. `kv_blocks = 0` means "not derived yet": every derived
+# profile sets it, normal included, so that both workers hold equal pools.
 
 [meta]
 derived_from = ""        # the calibration artefact, with its provenance
@@ -40,20 +41,19 @@ kv_reservation_tokens = 0
 block_size = 0
 
 [normal]
-# The baseline. Nothing should shed here. §5 predicts decode slots bind first
-# in this profile, not KV; whether that held gets recorded.
-gpu_memory_utilization = 0.85
+# The baseline. Nothing should shed here at the planned load. DESIGN.md Part 1
+# predicts KV would still bind before seats; whether that held gets recorded.
+gpu_memory_utilization = 0.425
 fraction_of_normal_kv = 1.0
 kv_pool_tokens = 0
-# 0: no override. The full measured pool IS the normal profile.
 kv_blocks = 0
 max_num_seqs = 0
 expect_sheds = false
-predicted_first_limiter = "decode_slots"
+predicted_first_limiter = "kv"
 
 [constrained]
 # Admission gates begin to fire and the swarm must adapt.
-gpu_memory_utilization = 0.85
+gpu_memory_utilization = 0.425
 fraction_of_normal_kv = 0.40
 kv_pool_tokens = 0
 kv_blocks = 0
@@ -63,7 +63,7 @@ predicted_first_limiter = "kv"
 
 [severe]
 # Sustained scarcity. Deferral and cancellation become routine.
-gpu_memory_utilization = 0.85
+gpu_memory_utilization = 0.425
 fraction_of_normal_kv = 0.15
 kv_pool_tokens = 0
 kv_blocks = 0

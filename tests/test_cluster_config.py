@@ -141,13 +141,13 @@ def test_the_profiles_differ_only_in_the_kv_pool() -> None:
     same and KV is the only variable. A profile that also changed the
     activation space would make E3 and E4 three unrelated runs."""
     utils = {p.gpu_memory_utilization for p in pinmod.profiles().values()}
-    assert utils == {0.85}
+    assert utils == {pinmod.WORKER_UTILIZATION}
 
 
 def test_derivation_comes_from_the_engines_own_numbers() -> None:
     out = pinmod.derive(
         211_000, block_size=16, reservation_tokens=11_000,
-        seqs_at_normal=48, source="metrics/calibration.json",
+        seats=32, source="metrics/calibration.json",
     )
     assert out["meta"]["usable_kv_pool_tokens"] == 200_000
     assert out["normal"]["kv_pool_tokens"] == 200_000
@@ -155,24 +155,26 @@ def test_derivation_comes_from_the_engines_own_numbers() -> None:
     assert out["severe"]["kv_pool_tokens"] == 30_000
     # Blocks, because that is the unit the override takes.
     assert out["severe"]["kv_blocks"] == 30_000 // 16
-    # No override at normal: its pool is the engine's own, as measured.
-    assert out["normal"]["kv_blocks"] == 0
+    # Normal is set explicitly too, so both workers on the card are equal.
+    assert out["normal"]["kv_blocks"] == 200_000 // 16
+    # Seats never vary: KV is the only thing under study.
+    assert {out[n]["max_num_seqs"] for n in pinmod.PROFILE_NAMES} == {32}
 
 
 def test_an_assumed_block_size_is_refused() -> None:
     """Assuming 16 would scale every constrained pool by the wrong factor."""
     with pytest.raises(PinError, match="cache_config_info"):
-        pinmod.derive(211_000, block_size=0, seqs_at_normal=48)
+        pinmod.derive(211_000, block_size=0, seats=32)
 
 
 def test_a_guessed_kv_pool_is_refused() -> None:
     with pytest.raises(PinError, match="engine's figure"):
-        pinmod.derive(0, block_size=16, seqs_at_normal=48)
+        pinmod.derive(0, block_size=16, seats=32)
 
 
 def test_a_reservation_that_eats_the_pool_is_refused() -> None:
     with pytest.raises(PinError, match="no KV pool at all"):
-        pinmod.derive(1_000, block_size=16, reservation_tokens=1_000, seqs_at_normal=4)
+        pinmod.derive(1_000, block_size=16, reservation_tokens=1_000, seats=4)
 
 
 def test_the_normal_profile_expects_no_sheds() -> None:
@@ -180,9 +182,9 @@ def test_the_normal_profile_expects_no_sheds() -> None:
     assert profiles["normal"].expect_sheds is False
     assert profiles["constrained"].expect_sheds is True
     assert profiles["severe"].expect_sheds is True
-    # §5 predicts decode slots bind at normal and KV binds elsewhere. Recorded
-    # so that whether the prediction held can be checked against it.
-    assert profiles["normal"].predicted_first_limiter == "decode_slots"
+    # DESIGN.md Part 1 predicts KV binds first everywhere. Recorded so that
+    # whether the prediction held can be checked against it.
+    assert profiles["normal"].predicted_first_limiter == "kv"
     assert profiles["severe"].predicted_first_limiter == "kv"
 
 
@@ -268,7 +270,7 @@ def _launch(*args: str) -> subprocess.CompletedProcess:
 def _derived_profiles(tmp_path: Path) -> Path:
     data = pinmod.derive(
         211_000, block_size=16, reservation_tokens=11_000,
-        seqs_at_normal=48, source="metrics/calibration.json",
+        seats=32, source="metrics/calibration.json",
     )
     lines = ["[meta]"] + [f"{k} = {json.dumps(v)}" for k, v in data["meta"].items()]
     for name in pinmod.PROFILE_NAMES:
@@ -303,14 +305,13 @@ def test_the_launcher_renders_the_command_when_everything_is_pinned(tmp_path) ->
     line = out.stdout.strip()
     assert "CUDA_VISIBLE_DEVICES=0" in line
     assert "--port 8000" in line
-    assert "--max-num-seqs 48" in line
+    assert "--max-num-seqs 32" in line
     assert "--max-model-len 8192" in line
     assert "--dtype bfloat16" in line
     assert "--enable-prefix-caching" in line
     assert "--scheduling-policy priority" in line
-    # No override at the normal profile: the engine's own pool is what
-    # "normal" was measured as.
-    assert "--num-gpu-blocks-override" not in line
+    # Set at normal too, so that both workers hold equal pools.
+    assert "--num-gpu-blocks-override 12500" in line
 
 
 def test_each_gpu_gets_its_own_device_and_port(tmp_path) -> None:
@@ -335,7 +336,7 @@ def test_the_constrained_profiles_actually_shrink_the_kv_pool(tmp_path) -> None:
     assert "--num-gpu-blocks-override 1875" in rendered["severe"]
     # Utilisation is identical, so the pool is the only difference.
     for text in rendered.values():
-        assert "--gpu-memory-utilization 0.85" in text
+        assert "--gpu-memory-utilization 0.425" in text
 
 
 def test_a_flag_marked_from_profile_with_no_mapping_is_a_launch_error(tmp_path) -> None:

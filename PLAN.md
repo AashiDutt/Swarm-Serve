@@ -1,396 +1,144 @@
-# PLAN.md — the ship path to the final
+# PLAN.md: many coding-agent swarms sharing one small GPU
 
-This file corrects the approved plan where the final project instructions
-disagree with it. It does not reopen the architecture. STACK.md stays the
-specification. CONCEPTS.md stays the deck coverage map. This file is the
-order of work, and the reason for each step.
+This replaces the earlier two-GPU plan, which is in git history (`f7c8ea6`).
 
-Read §1 first. It names the one decision that moves money.
+| Layer | Status |
+|---|---|
+| 1. Capacity | done |
+| 2 to 11 | not started |
 
----
+## Context
 
-## 1. The one decision
+The final asks for an app, a control plane that decides what enters the GPU, and proof from a real GPU. We agreed on one GPU, two workers that each do prefill and decode, and swarms of up to 5 agents that fix code. The optimizer is cut (see Scope).
 
-The final grades the **serving shape**. It never asks for a recurrent
-optimizer. The approved plan calls the optimizer the project.
+The repo has most of the pieces, but reading the code turned up gaps that the earlier plan missed:
 
-Both are correct, and they compete for the same 27 cluster-hours.
+- **We cannot measure our own first-word time.** `serve.py` sends the whole answer at the end, so the TTFT that TinyHarness records is really total time. The dashboard shows only vLLM's TTFT, which starts after our admit, place and queue steps. The gateway's effect is invisible.
+- **Agents can't use tools through the gateway.** `control/router/pools.py` never forwards tool definitions and drops tool calls from replies.
+- **Our queue never holds anything.** `admission.py` records a request, then forwards it immediately. `pop_next` is never used by the gateway.
+- **A closed connection doesn't cancel work.** `VLLMWorker.abort` does nothing.
+- **Eviction ghosts are live.** The router reads prefix records from the store (`remember_prefix` / `prefix_map` in `control/store/cache.py`). They only grow, nothing drops one when vLLM evicts it, and they outlive a removed or restarted worker. `KVBus.evict` does not touch them.
+- **Cv² is never measured.**
+- **No model-driven agent run exists.** `app/tasks/runner.py` has only a do-nothing solver and an oracle.
+- **Correction:** `timeout_queue` does fire today (`router.py`), but only from an estimate at placement. `p99_spread` never fires.
 
-**The call: the optimizer stays, but it runs one round instead of two. The
-hop moves from a cut-first stretch to a mandatory part.**
+## Hardware and model
 
-| | before | after |
+| Choice | Decision | Why |
 |---|---|---|
-| P5 optimizer | 6.0 h | **3.0 h** |
-| P6 E8 + hop | 3.5 h | **5.5 h** |
-| total | 27 h | **26 h** |
+| GPU | **1 x RTX A6000, 48 GB, on Lambda**, listed at $1.09/hour | Existing scripts target Lambda, and it is a normal machine we can log into |
+| Fallback | **Modal L40S, 48 GB**, listed at about $1.99/hour plus CPU and memory | Same memory, so the design holds. Used if Lambda has no stock |
+| Not 24 GB | | Two model copies need about 15 GB, plus overhead, leaving little for agents |
+| Model | **Qwen3-4B-Instruct-2507**, bf16, revision `cdbee75f17c01a7cc42f958dc650907174af0554` | Small enough for two copies; we expect good tool calling and will test it |
+| Backup model | Qwen2.5-3B-Instruct | A quarter of the KV cost. Used if the main model gets under 90% valid tool calls |
+| Engine | vLLM, one pinned version, two processes on ports 8000 and 8001 | Two real workers, each with its own metrics |
 
-Three reasons this is the right trade, not a compromise:
+We pick one GPU before measuring and never mix results from both. A Lambda listing is not a stock guarantee, so check first.
 
-1. **Part 6 is not optional.** The instructions say a design without a
-   hop-or-warmup proof fails. A stretch item cannot sit there.
-2. **The hop is already built.** The audit in §2 found `kvbus.py`,
-   `mooncake.py`, `warmup.py` and `declare_warm.py`, with three passing test
-   files. The cost is GPU time to run and record it, not laptop time to
-   write it.
-3. **One round still answers the question.** E3 against E4 is a comparison,
-   not a convergence study. One round of staged coordinate descent either
-   finds a better policy or it does not. A null result is the honest finding
-   either way, and the plan already says so.
+**Paper sizing per worker** (42.5% of the GPU each, 144 KiB per token, 4,500-token agents, 1,500 shared):
 
-What is lost: the second round would have tested whether the optimizer keeps
-improving. That question is now out of scope, and DESIGN.md must say so.
-
----
-
-## 2. What is already built
-
-The audit ran on the current tree. Evidence, not memory.
-
-| area | state |
-|---|---|
-| tests | **302 pass, 1 skip** (`pytest tests/`) |
-| gateway | guard, admit, place, queue, leases, token bucket, overflow |
-| router | p2c, prefix affinity, pools, eviction, planner |
-| **hop** | `kvbus.py`, `mooncake.py`, `nccl.py`, `nixl.py` |
-| **warmup** | `warmup.py` + `declare_warm.py` + a REPL command |
-| overflow | `overflow.py`, 265 lines, with a `max_tokens` clamp |
-| measurement | 24 scripts under `cluster/scripts/` |
-| dataset | 60 tasks, two task repositories |
-
-The earlier gap list in CONCEPTS.md was written before this audit. Two of
-its items are already closed: `kv_free` now fires, and the hop exists. The
-file is accurate about the rest.
-
-**The project is further along than the plan believes.** The remaining work
-is mostly proof and writing, not construction.
-
----
-
-## 3. What is missing
-
-Ranked by what the instructions name, then by what the decks taught.
-
-### Blocks the submission
-
-| # | gap | cost |
-|---|---|---|
-| 1 | **No git remote.** The submission is a GitHub link. Nothing is pushed | minutes |
-| 2 | **`DESIGN.md` does not exist.** A required file, with scrapes pasted | high |
-| 3 | **`notebook/` is empty.** Part 5 is the only part with its own deliverable | medium |
-| 4 | **`plots/` is empty.** A required directory | medium |
-
-### Named in the rubric, cheap to close
-
-| # | gap | where | cost |
+| Pool | Tokens per worker | Agents on both workers, no reuse | With reuse |
 |---|---|---|---|
-| 5 | **`score_queue_depth` is defined, weighted, and never used.** Neither `PREFILL_SCORERS` nor `DECODE_SCORERS` lists it. Part 4 says queue depth must be a scorer, not only an admit input | `control/router/router.py:50,63-64` | small |
-| 6 | `timeout_queue` is registered and never emitted. Part 8 asks where work that will time out is prevented | `control/gateway/metrics.py:11` | small |
-| 7 | `p99_spread` is registered and never emitted. Part 8 asks where interactive traffic is prioritised | `control/gateway/metrics.py:18` | medium |
-| 8 | The overflow model is read from `OVERFLOW_MODEL` and named nowhere. Part 2 item 6 requires the model and the limiter | docs only | small |
-| 9 | The workload is never named as workload C | docs only | none |
+| Full | about 82,600 | 36 | 54 |
+| 40% | about 33,000 | 14 | 20 |
 
-Item 5 is the best value in this table. The function is written. The weight
-is set. Only the list entry is missing.
+- Maximum length is 8,192. Seats are fixed at **32 per worker in every profile**, so only KV changes. Prediction: KV runs out first.
+- `derive()` used to set 48/24/8 seats, against its own "only KV differs" comment. Layer 1 fixed it.
+- The two workers share computing power with no isolation, so contention is in every number. See Rules set before the run.
 
-### Taught in the decks, not yet shown
+**Continuous batching:** vLLM does this by default, separately inside each worker. We use it and do not rebuild it. We set two limits and defend them in the Part 5 notebook:
 
-| # | gap | deck | cost |
-|---|---|---|---|
-| 10 | The prefix hash is not namespaced by tenant, and covers only `text[:256]` | Class 3 isolation slide | small |
-| 11 | The GPU panel uses `DCGM_FI_DEV_GPU_UTIL`, the metric Class 5b calls misleading. Panels still say **H100** on A6000 hardware | Class 5b | small |
-| 12 | **Cv² is never measured.** The 14× claim is the course headline, and this project generates its own workload | Week 6 | medium |
-| 13 | No retry-storm defence. No idempotency key, no dedup | Class 3, failure 5 | medium |
-| 14 | No gray-failure detection. Liveness only | Class 3, failure 2 | medium |
-| 15 | Chunked prefill is assumed, never probed | Week 6 | very small |
-| 16 | **The third observability layer is absent.** No `parse_ok`, no `needs_human`, no equivalent. Only GPU health and serving semantics exist | Week 6 | small |
+- `max-num-seqs` = 32: how many requests may run together.
+- `max-num-batched-tokens`: tokens processed per step. Start at the pinned vLLM version's default, record its value, and try one lower value during bring-up to see whether answers flow more smoothly while long prompts are read. Then freeze it. Check whether chunked prefill is on at the same time.
 
-Item 12 is the strongest showcase item in the whole list. Nobody else in the
-cohort will plot their own Cv² curve.
+Proof on the GPU: `vllm:num_requests_running` rises above 1, and a short request that arrives during a long one finishes first.
 
----
+## Build order
 
-## 4. Phase P0 — the laptop, before any GPU
+Each layer goes: explain the idea, you predict, build it with tests, see it work, write that part of `DESIGN.md`, then **stop for your questions**. Work happens on a branch with one commit per layer.
 
-**No GPU is rented until every step here passes.** This rule is from the
-approved plan and it does not change. P0 costs nothing, so there is no
-reason to shorten it.
+**Laptop, no GPU cost**
 
-Order matters. Each step is independent of the ones below it.
+1. **Capacity (finish).** Extend `control/capacity.py` to two workers per GPU. Update `pins.derive()`, its tests, `STACK.md`, `PLAN.md` and `DESIGN.md` to this design.
+2. **Request path: make our own TTFT measurable.** This is why the layer exists.
+   - Stream each piece as it arrives. Add `orch_ttft_seconds` by tenant, from request received to first text **or tool call** sent, split into admit, queue and engine time. Show it beside vLLM's TTFT.
+   - Carry tools and tool calls through `types.py`, `pools.py`, `serve.py` and `overflow.py`, and count tool definitions in the token estimate.
+   - Cancel at the engine when the client leaves.
+3. **Guard and admit.** Keep the existing checks. Add `p99_spread`: refuse background work when live users' p99 `orch_ttft_seconds` exceeds its target. The target stays unset until measured, and an unset target never fires. Move per-request state (`_estimate`) off the shared gateway object.
+4. **Place.** Include our queue depth in the load score that `p2c` actually uses. Separate prefix records by tenant and cover more than 256 characters. Compare turn-taking, least-loaded and prefix-aware.
+   **Fix ghosts:** have vLLM report cached tokens per request, and compare them with what the router expected. If far fewer were cached, count a ghost (`orch_prefix_ghost_total`) and correct or drop that store record. Clear all of a worker's records when it restarts. Keep a switch to turn the fix off for the demo.
+5. **Queue.** One gateway queue per worker, with a limit on work already sent to vLLM. Reuse `pop_next` (earliest deadline, with aging) and put live users first. Drop expired work as `timeout_queue`. Never move a placed request to the other worker.
+6. **The app.** Add a solver that runs `SwarmController` through the gateway, and a load runner for 1, 3 or 5 swarms at once. Record `parse_ok` and `needs_human`. Each technique gets an on/off switch. Compute Cv² of service time from the join log, and add a timed-arrival mode for the load curve.
+7. **Cluster files, dashboards, notebook.** Two manifests on GPU 0 with tool-calling flags. Fix the launcher and `budget_guard.sh` for one GPU. Correct GPU panels, add four alerts, and lay out the nine Part 5 questions in `notebook/part5.ipynb`.
 
-### P0.1 — Push the repository
+**Gate:** a full 25-agent dry run passes against a local stub that speaks vLLM's API, and predictions plus the rules below are written in `DESIGN.md`. No GPU is rented before this.
 
-Create the remote. Push `main`. Verify the link opens.
+**On the GPU** (planning allowance 13 hours, about $14 on Lambda before tax or $26 plus CPU and memory on Modal; stop at $30)
 
-The submission is a GitHub link. Everything else is worthless without it.
-Do this first, not last.
+8. **Bring-up (3 h).** Start workers one after the other, set equal KV pools explicitly, smoke-test each engine, then the gateway. Pin versions, confirm price and stock at booking, measure worker A alone and again while B is busy to size contention, test tool calls on the 8 pilot tasks, and replace the assumed agent size with measured lengths.
+9. **Main experiment (6 h).** At the 40% pool:
 
-> Check `class2/inside-vllm-...ipynb` is not in this repository before the
-> first push. A live token sits in that file in the other repository.
+   | Agents at once | Runs |
+   |---|---|
+   | 5 | No controls vs all controls |
+   | 15 | Prefix reuse off vs on |
+   | 25 | Add one technique at a time: none, placement, refusals, priority queue, adaptive swarms |
 
-### P0.2 — Add queue depth to the scorers
+   Three repeats of every comparison, about 8 minutes per run, same tasks, with the order of settings rotated.
+   Four showcases run alongside it:
 
-Add `score_queue_depth` to `DECODE_SCORERS`. Decide whether prefill needs it
-too, and write the reason down either way.
+   - **Load balancing:** 25 agents with turn-taking, least-loaded and prefix-aware placement. Compare first-word time, prefix hits and how evenly work is spread.
+   - **Parallelism:** one full-size worker vs two half-size workers, same total GPU memory share, same traffic and the same 64 seats in total (one worker with 32 seats would run out of seats before KV). Prediction: one worker is faster because it holds one model copy, while two give routing and a backup if one process fails. This is data parallelism on a shared chip, so we don't claim a speedup. Tensor parallelism needs more than one GPU and is out of scope.
+   - **Cv² and our own load curve:** timed arrivals at about five load levels. Plot measured slowdown against load, beside the textbook 5x (M/M/1) and 14x (Cv² = 5.7) at 80%. Those formulas assume one request at a time, and vLLM batches, so they are references, not our prediction.
+   - **Ghosts:** at 25 agents, compare tokens the router expected to be cached with tokens vLLM reports, with the fix off and on.
 
-**Why:** Part 4 names this exactly. **Deck:** Week 6 router state axis.
-**Proof:** extend `tests/test_epp_scorers.py`.
+10. **Warmup, failure and cancel (2 h).** Measure `orch_ttft_seconds` on a cold worker, warm it, and re-quote the same number. vLLM's own TTFT is shown beside it, never instead of it. Then stop and restart a worker, and close a client mid-answer. This is the main Part 6 proof. Between workers we record "no KV copied, prompt recomputed". This meets the "hop-or-warmup" wording, so a real transfer is out of scope.
+11. **Slack (2 h).** One re-run.
 
-### P0.3 — Wire `timeout_queue`
+**Laptop again:** analysis, plots, the finished notebook and `DESIGN.md`, then the walkthrough.
 
-The gateway already computes `effective_deadline` and `estimate_total`. A
-request whose estimate exceeds its remaining deadline **while it sits in the
-queue** must leave with `timeout_queue`, not wait and fail.
+## Rules set before the run
 
-This is different from `deadline_unmeetable`, which fires at admit. One
-refuses at the door. The other refuses work that went stale while waiting.
+Written in `DESIGN.md` before renting, so they can't be adjusted to fit results.
 
-**Why:** Part 8, "Where do I prevent work that will time out?"
-**Deck:** Week 6 deadline refusal.
+- **Overloaded means both**, with controls off, over a steady 5 minutes: live-user p95 `orch_ttft_seconds` is at least 2x its 5-agent value, **and** vLLM reports waiting requests in at least half the scrapes. If 25 agents fail this, add 2 swarms at a time up to 45, and report the count used.
+- **`p99_spread` target:** live-user p99 at 5 agents, times the slowdown measured on our own curve at 80% load. Frozen before the 25-agent runs. Cv² explains the number, and the baseline anchors it.
+- **Noise:** show all three repeats and their range, never the mean alone. If two settings' ranges overlap, we say no difference was shown. Three repeats is a small sample, and we say that too.
 
-### P0.4 — Wire `p99_spread`
+## Scope
 
-Shed batch traffic when the interactive p99 spreads beyond its target, while
-interactive traffic still passes. This is the one gate that prioritises by
-class rather than by capacity.
+Each is one written decision in `DESIGN.md`:
 
-The optimizer runs as tenant `batch`. The agent traffic runs as
-`interactive`. This gate is what makes E7 mean something.
+- **Optimizer: cut.** The final doesn't ask for it, and GPU hours go to required proof. The project is no longer "a recurrently self-improving agent harness". It is **a control plane that lets many coding-agent swarms share one small GPU**. Adaptive swarm size stays, because that reacts to load and doesn't tune itself.
+- **Retry storms: not handled.** Clients back off, but the gateway doesn't remove duplicate requests.
+- **Gray failure: not handled.** We detect dead or silent workers, not slow ones.
 
-**Why:** Part 8, "Where do I prioritize interactive traffic?"
-**Deck:** Week 6, five scheduling policies.
+## What we measure
 
-### P0.5 — Namespace the prefix hash
+Main score: tasks solved correctly and on time per GPU-hour. Also our own first-word time from the gateway (typical and slowest, never vLLM's alone), KV use and prefix hits, queue depth in both places, refusals by reason, live vs background speed, and cold vs warm. A technique that doesn't help is reported as such.
 
-Change the hash to include the tenant id, and to cover more than 256
-characters.
+## Decided
 
-Two separate problems, one fix:
+- **One GPU with two workers.** This is final. We read "at least two workers" as two separate vLLM processes, and `DESIGN.md` says so.
+- GPU rental, all keys, and creating and pushing the GitHub repo are the owner's. Claude commits locally only, and never asks for or prints a key.
 
-* **Correctness.** Class 3 teaches this exact leak. The slide says
-  "namespace hash key per tenant ID".
-* **Measurement.** The optimizer runs as `batch` and sends the same task
-  prompts as the `interactive` traffic it measures. Its traffic warms the
-  cache that E10's prefix hit rate then reads. The number is contaminated.
+## Overflow
 
-Teammates of one swarm share a long system prompt and then diverge. At 256
-characters they all hash alike, so E5 rests on a hash that cannot tell them
-apart.
+An exit for when our GPU is full. The local GPU is always tried first. Load balancing is a separate job, done by our gateway between workers A and B on every request (layer 4).
 
-**Why:** Class 3 isolation slide. **Where:** `control/gateway/types.py:119`.
+- 429, 500 and `slice_oom` stay. Only 503 and 529 may leave, and only while overflow is on and under its limit.
+- Off during every measured experiment.
+- **Demo target:** the same Qwen3-4B-Instruct-2507 on a short-lived Modal endpoint, so answers and tool calls keep the same format. The owner starts it and sets its key.
+- **Limiter:** `OVERFLOW_MAX_REQS=20`. After that, callers get the 503.
+- **Reuse:** `control/router/overflow.py` already has the rules and the limit. Layer 2 adds tool calls to it.
+- **Proof (during step 10):** one 503 that leaves and is answered, one 429 that stays, and the cap being reached. Its cost is reported separately from the main GPU.
 
-### P0.6 — Fix the GPU panels
+## Verification
 
-Replace `DCGM_FI_DEV_GPU_UTIL` with `DCGM_FI_PROF_SM_ACTIVE`,
-`DCGM_FI_PROF_PIPE_TENSOR_ACTIVE` and `DCGM_FI_PROF_DRAM_ACTIVE`. Relabel
-every panel that says **H100**. The hardware is an A6000.
-
-Keep the trap metric on the dashboard beside the others, as a teaching
-panel. Showing that it reads 100% while `SM_ACTIVE` reads 20% is better
-evidence than deleting it.
-
-**Why:** Class 5b DCGM trap. **Where:** `control/observability/dashboards.py:114`.
-
-### P0.7 — Measure Cv²
-
-Add the coefficient of variation of service time to the workload generator
-and to the scrape. Plot the measured latency multiplier against utilisation,
-and put the M/M/1 curve `1/(1−ρ)` beside it.
-
-The course claims 5× at 80% for M/M/1 and 14× at `Cv² = 5.7`. This project
-generates its own traffic, so it can measure its own number and say whether
-the claim holds on its own workload.
-
-Report what is measured. If the curve does not match, that is the finding.
-
-**Why:** the Week 6 headline. **Gives:** `p99_spread` a defensible target.
-
-### P0.8 — Add a retry-storm defence
-
-An idempotency key on each request, and dedup at the gateway. The harness
-client already retries on 429 with `retry-after-ms`, so the storm is
-reachable from inside this project.
-
-**Why:** Class 3, failure 5. The slide says "dedup at the router, not just
-client backoff".
-
-### P0.9 — Add gray-failure detection
-
-Percentile latency per replica, not liveness. With two replicas, one
-degraded replica is half the fleet, and a liveness probe will not see it.
-
-Phi Accrual is what the deck names. A simpler threshold on per-replica p95
-is acceptable if the reason is written down.
-
-**Why:** Class 3, failure 2.
-
-### P0.10 — Probe chunked prefill
-
-Add a check to `verify_engine_capabilities.py`. The deck says it is on by
-default in V1 and then says **verify it, do not assume it**.
-
-**Cost:** one function. **Why:** Week 6.
-
-### P0.11 — Name the overflow model and the workload
-
-Two paragraphs in DESIGN.md:
-
-* **Overflow.** Which model receives a 503, why that model, and which
-  limiter bounds it. The clamp in `overflow.py` is the limiter. Name it.
-* **Workload.** This is workload C, agentic multi-turn, very high prefix
-  reuse. Say so once.
-
-"Overflow is another API" with no model named is on the bad-answers list.
-
-### P0.12 — Write DESIGN.md with the predictions
-
-Create the file. Put every Part 5 and Part 8 question in as a heading, with
-the scrape placeholder beneath it.
-
-**Then write the predictions down, before any GPU runs.** The approved plan
-makes this a gate, and it is the difference between a measurement and a
-story told afterwards.
-
-Predict at least:
-
-* which limiter binds first — weights, KV, compute, interconnect, scheduler
-* the measured Cv², and the latency multiplier at 80%
-* whether the optimizer beats the fixed policy, and by how much
-* whether the first token after a hop is slow
-
-### P0.13 — Write the Part 5 notebook skeleton
-
-`notebook/part5.ipynb`, with the nine questions as markdown cells and the
-scrape cells empty. Part 5 is the only part with its own named deliverable.
-
-The nine questions:
-
-1. Who sits in your queue versus vLLM's waiting queue?
-2. Waiting / running / swapped or preempted?
-3. `orch_replica_queue_depth` — which pod, under which mix?
-4. A 32k retrieve and a short agent decode are both ready. Who goes first?
-5. PagedAttention packs KV. Prefix cache reuses KV. Which saved memory here?
-6. Which engine flags, and why?
-7. KV full after admit: shed at the door, or let the engine preempt?
-8. Client gone: who frees the KV, and how?
-9. After a worker returns: slam it, or ramp while p99 holds?
-
-Several of these are answerable on the laptop with `FakeWorker`. Answer
-those now. Leave only the ones that need real engine metrics.
-
-### P0.14 — Log the two booleans
-
-Week 6 names three observability layers. GPU health comes off the shelf.
-Serving semantics are scraped. **Product semantics nobody builds**, and the
-deck gives the two that matter: `parse_ok` and `needs_human`.
-
-Neither exists in this project, nor does an equivalent. The audit found no
-metric that says whether a tool call parsed, or whether a task needed a
-person.
-
-Both belong on the agent turn, not on the gateway:
-
-* `parse_ok` — did the model return a tool call this harness could parse?
-* `needs_human` — did the task finish without a person?
-
-This matters more here than in a chat service. The pilot gate in STACK.md §3
-is "tool calls ≥ 90%", and that gate is `parse_ok` by another name. It is
-measured once during the pilot and then never again.
-
-**Why:** Week 6, the three observability layers. **Cost:** two counters and
-one dashboard row.
-
----
-
-## 5. The GPU phases
-
-| phase | days | hours | cost | what |
-|---|---|---|---|---|
-| P1 | 4 | 4.0 | $8.72 | bring-up, pins, model pilot, calibration |
-| P2 | 5 | 0 | $0 | laptop: thresholds, splits, predictions frozen |
-| P3 | 6–7 | 4.5 | $9.81 | E5, E6, E7, E9 |
-| P4 | 8–9 | 5.0 | $10.90 | E1, E2, E3, E10 |
-| **P5** | 10 | **3.0** | $6.54 | **optimizer, one round** |
-| **P6** | 11–12 | **5.5** | $11.99 | **E8, the hop, the warm re-quote** |
-| P7 | 13–14 | 0 | $0 | laptop: analysis, dashboards, writing |
-| slack | — | 4.0 | $8.72 | one re-run |
-| **total** | | **26.0** | **$56.68** | target $60, ceiling $100 |
-
-`budget_guard.sh` terminates the instance at its cap. `checkpoint` writes
-results as they arrive, so a killed session loses at most one arm.
-
-### What P1 must settle before anything else runs
-
-Four measurements, from STACK.md's open list:
-
-1. `nvidia-smi nvlink -s` — is there a bridge? This decides whether the hop
-   runs at 112 GB/s or 64 GB/s, and the deck's red flag is
-   **"KV transfers >50 ms in a disaggregated setup = CPU path"**.
-2. `honours_kv_block_override` — the constrained profile depends on it.
-3. The block size, from `cache_config_info`. Never assumed.
-4. Chunked prefill, from P0.10.
-
-If the NVLink bridge is absent, say so in DESIGN.md and quote the hop
-latency anyway. A slow hop that is measured and explained beats a fast hop
-that is claimed.
-
-### What P6 must produce
-
-The hop proof is not "the code ran". It is three numbers:
-
-| number | meaning |
-|---|---|
-| TTFT on a **cold** replica after a hop | the honest first number |
-| TTFT on the **same** replica once warm | the re-quote |
-| the hop itself: src, dst, tokens, prefix, backend | the record |
-
-"Quoting TTFT from a cold replica as the SLO" is on the bad-answers list.
-So is "a replica is ready when the weights are on the GPU". The re-quote is
-what proves neither mistake was made.
-
----
-
-## 6. Where each deck shows up
-
-A check that the plan still carries the taught material.
-
-| deck | shown by |
-|---|---|
-| Class 1 — TTFT, prefill vs decode, discard run 1 | P1 calibration, E6 |
-| Class 2 — KV bytes/token, GQA, memory budget | STACK.md §3, §5 |
-| Class 3 — the prefix-cache leak | **P0.5** |
-| Class 3 — thundering herd, admission | the gateway, E9 |
-| Class 3 — gray failure | **P0.9** |
-| Class 3 — long sequence holds the batch | chunked prefill, P0.10 |
-| Class 3 — retry storm | **P0.8** |
-| Class 5b — the three altitudes | the layer map, STACK.md §0 |
-| Class 5b — the DCGM trap | **P0.6** |
-| Class 5b — concurrency is leftover HBM | STACK.md §5 |
-| Class 5b — DP buys concurrency, TP buys fit | STACK.md §4 |
-| Week 6 — 80% is not healthy, Cv² | **P0.7** |
-| Week 6 — admission is not rate limiting | the gateway, P0.3, P0.4 |
-| Week 6 — the unit of admission is a token | `tokens.py` |
-| Week 6 — power-of-two choices | `router.py` |
-| Week 6 — the two booleans nobody logs | **P0.14** |
-| Week 7 — the hop, and the 50 ms red flag | **P6** |
-
-Three rows are not yet shown anywhere, and stay out on purpose:
-
-* **Deficit round robin.** Starving the optimizer is the intent, so DRR
-  would undo the thing E7 measures. One written sentence, not code.
-* **Tensor parallelism.** One replica fits one GPU. TP buys fit, and there
-  is nothing to fit.
-* **FP8.** Ampere cannot do it.
-
----
-
-## 7. What this plan does not do
-
-* It does not reopen the engine choice. vLLM, closed.
-* It does not add SGLang, HAMi or MIG. All three were rejected with reasons
-  in STACK.md §15.
-* It does not reorder admit, place and queue. The code follows the
-  instructions already: `should_shed` → `_queue_gate` → `router.place` →
-  `enqueue`. See `control/gateway/admission.py:115-133`.
-* It does not fabricate a result. A rejection is a result. A null optimizer
-  round is a finding. The 14× claim is checked, not assumed.
+- After each layer: its new tests plus the full existing suite, split into parallel parts.
+- Layer 2: a tool call makes a full round trip, the first word arrives before the last, and a closed client cancels the engine request.
+- Layer 2: with a stub that waits 2 seconds in our queue, `orch_ttft_seconds` includes the wait and vLLM's TTFT does not.
+- Layer 4: when the stub evicts a prefix, the ghost is counted once and the next request is no longer sent there for reuse.
+- Layer 5: with the engine full, requests visibly wait in our queue, live work leaves first, and expired work gets `timeout_queue`.
+- On the GPU: both `/metrics` pages respond, reported KV pools match what we set, and every engine request has a matching gateway record.
+- At the end: every Part 8 question points to a file or a real scrape, and nothing synthetic is presented as measured.

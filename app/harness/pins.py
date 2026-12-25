@@ -52,6 +52,9 @@ SAMPLING = ("temperature", "top_p", "seed")
 
 PROFILE_NAMES = ("normal", "constrained", "severe")
 
+#: Each of the two workers' share of the one GPU: 0.85 in total.
+WORKER_UTILIZATION = 0.425
+
 
 class PinError(RuntimeError):
     """A run that cannot be compared with any other run."""
@@ -61,8 +64,9 @@ class PinError(RuntimeError):
 class Profile:
     name: str
     kv_pool_tokens: int
-    #: Blocks for `--num-gpu-blocks-override`. 0 means no override, which is
-    #: what the normal profile is: the engine's own full pool.
+    #: Blocks for `--num-gpu-blocks-override`, set in every derived profile so
+    #: that both workers hold equal pools. 0 means no override: a first
+    #: launch, before anything was measured.
     kv_blocks: int
     max_num_seqs: int
     gpu_memory_utilization: float
@@ -74,9 +78,7 @@ class Profile:
     def measured(self) -> bool:
         """Derived from a measurement.
 
-        `kv_blocks` is not part of this: zero is the correct value for the
-        normal profile, so it cannot distinguish "no override" from "never
-        derived". `kv_pool_tokens` can, because every profile has a real one.
+        `kv_pool_tokens` decides, because every derived profile has a real one.
         """
         return self.kv_pool_tokens > 0 and self.max_num_seqs > 0
 
@@ -194,20 +196,26 @@ def derive(
     *,
     block_size: int,
     reservation_tokens: int = 0,
-    seqs_at_normal: int,
+    seats: int,
     source: str = "",
 ) -> dict[str, dict[str, Any]]:
     """Work the three profiles out from one measured KV pool.
 
     `measured_kv_pool_tokens` comes from the engine's own reported
     `GPU KV cache size: N tokens`, never from `max_model_len` and never from
-    the capacity table in §5. The reservation is explicit so that it appears
-    in the artefact rather than being folded invisibly into the fractions.
+    `control.capacity`. Two workers share one GPU, so pass the SMALLER of their
+    two pools: the second to start may measure less. The reservation is
+    explicit so that it appears in the artefact rather than being folded
+    invisibly into the fractions.
+
+    `seats` is per worker and the same in every profile. It used to shrink
+    with the pool, which made two things vary at once, and with a shared
+    prefix cached it made seats run out before KV.
     """
     if measured_kv_pool_tokens <= 0:
         raise PinError("the measured KV pool must be positive; this is the engine's figure")
-    if seqs_at_normal <= 0:
-        raise PinError("max_num_seqs at the normal profile must be positive")
+    if seats <= 0:
+        raise PinError("max_num_seqs must be positive")
     if block_size <= 0:
         raise PinError(
             "block_size must come from the engine's own cache_config_info; "
@@ -229,26 +237,16 @@ def derive(
         }
     }
     for name, fraction in fractions.items():
-        # Halve the decode slots at constrained, and make them small at
-        # severe, so that KV becomes the binding constraint rather than
-        # staying behind the slot limit as it does at normal.
-        seqs = {
-            "normal": seqs_at_normal,
-            "constrained": max(1, seqs_at_normal // 2),
-            "severe": max(1, seqs_at_normal // 6),
-        }[name]
         tokens = int(usable * fraction)
         out[name] = {
-            "gpu_memory_utilization": 0.85,
+            "gpu_memory_utilization": WORKER_UTILIZATION,
             "fraction_of_normal_kv": fraction,
             "kv_pool_tokens": tokens,
-            # No override at normal: its pool is the engine's own, which is
-            # the thing that was measured. Elsewhere the pool is set directly
-            # rather than by starving the allocator, so that the memory layout
-            # is identical across profiles and KV is the only difference.
-            "kv_blocks": 0 if name == "normal" else max(1, tokens // block_size),
-            "max_num_seqs": seqs,
+            # The pool is set directly rather than by starving the allocator,
+            # so the memory layout is identical and KV is the only difference.
+            "kv_blocks": max(1, tokens // block_size),
+            "max_num_seqs": seats,
             "expect_sheds": name != "normal",
-            "predicted_first_limiter": "decode_slots" if name == "normal" else "kv",
+            "predicted_first_limiter": "kv",
         }
     return out
