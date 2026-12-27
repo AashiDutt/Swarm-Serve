@@ -36,6 +36,17 @@ Two exports belong in every box terminal, set once:
 build it in `cluster/` and look for `requirements.txt` there, which does not
 exist, so it failed on the box with "Could not open requirements file".
 
+**The load runner runs on the box, not on the laptop.** `class5/README.md`
+in the course repository puts the app and the gateway on the laptop and
+reaches vLLM through an SSH tunnel. That is right for class 5, which is
+measuring an engine. It is wrong here. Every turn's TTFT would then include
+the laptop-to-Lambda round trip, which is tens of milliseconds of home
+broadband against the 4 to 20 ms of gateway time this project exists to
+measure, and it varies with the WiFi rather than with the load. The whole
+claim rests on tail latency, so the measurement cannot sit on the far side
+of a tunnel. `ssh.sh` still forwards 8000, 8001 and 8080 so the laptop can
+read `/metrics` and curl the gateway by hand; nothing timed goes over them.
+
 A note on what this run does NOT use. `lambda_k3s_hami.sh` and
 `day2_observability.sh` build a k3s cluster with Helm, and
 `lambda_vllm.sh` launches one worker at `--gpu-memory-utilization 0.85`.
@@ -278,7 +289,12 @@ then not have been on the box at all.
     bash cluster/scripts/lambda_setup.sh
 
 On Lambda Stack the driver, CUDA and Python are already there, so this only
-builds the virtual environment and installs `requirements.txt` and vLLM. On
+builds the virtual environment at the repository root and installs
+`requirements.txt` and vLLM. Note that it installs `vllm>=0.28`, which is
+unpinned on purpose: there is no way to know the right version before seeing
+the box. What makes that safe is that `pins.toml` demands `engine.version`
+before any run, and step 3.2 fills it from `vllm --version` on the engine
+that actually ran. Install unpinned, record exactly. On
 plain Ubuntu Server it would fail, which is why step 1.2 says not to pick it.
 
 Look for the GPU line naming an A6000 with 49140 MiB. A different card means
