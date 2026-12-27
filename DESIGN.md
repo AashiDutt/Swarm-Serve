@@ -269,3 +269,16 @@ about Cv² is made until the GPU run.**
   it gets checked against real contention between two co-located workers.
 - **Two workers, one GPU.** We read "at least two workers" as two separate
   vLLM processes, each with its own KV pool, queue and `/metrics`.
+- **Modal: considered and declined.** Checked on 2026-12-27, after the
+  control plane was built and rehearsed. Modal offers no RTX A6000; its
+  nearest 48 GB card is the L40S at $0.000553 a second, which is $1.99 an
+  hour against the $1.09 assumed for a Lambda A6000. Per-second billing with
+  no idle charge would have removed the largest cost risk in this project,
+  which is a forgotten instance rather than the compute, and both cards being
+  48 GB means the capacity arithmetic would have survived the move. Against
+  that: Modal's own documentation says `nonpreemptible` is not supported for
+  GPU functions, so a five-minute steady-state measurement can be cut short
+  and silently retried under the same label, and the project's whole claim
+  rests on tail latency measured over a steady window. The ship path stays on
+  Lambda. Modal remains the overflow target only, through
+  `OVERFLOW_BASE_URL`.
