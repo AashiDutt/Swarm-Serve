@@ -63,16 +63,34 @@ publish it.
 **[laptop]**
 
 `class2/inside-vllm-anatomy-of-a-high-throughput-llm-inference-system.ipynb`
-cell 3 holds a live `MODAL_TOKEN_SECRET` and `HF_TOKEN` in a tracked file.
-Blank the cell, then rotate both at the provider. They are in shell history
-and in a transcript, so blanking alone does not make them safe.
+cell 3, in the `jigglypuff-code` repository, holds three live values in a
+tracked file: `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` and `HF_TOKEN`. Rotate
+all three at their providers, then blank the cell. Rotating is the step that
+matters: the values are in shell history and in a transcript, so blanking
+alone leaves them valid.
+
+Checking without printing them:
+
+    cd ~/Desktop/jigglypuff-code && grep -c "MODAL_TOKEN_SECRET" \
+      class2/inside-vllm-anatomy-of-a-high-throughput-llm-inference-system.ipynb
+
+This is not on the GPU path, so it does not block the run. It is here because
+it is the one item in this runbook with a cost that does not stop when the
+instance does.
 
 ### 0.3 Write the connection file
 
 **[laptop]**
 
-`cluster/.env` is read by `ssh.sh` and `sync_to_lambda.sh`. It is ignored by
-git. Fill in the instance address once you have it, in phase 1.
+`ssh.sh` and `sync_to_lambda.sh` both read `$ROOT/.env`, where `$ROOT` is now
+the repository root. So the file is `~/Desktop/tinyharness-lab/.env`, not
+`cluster/.env`: that was its home while those scripts resolved `$ROOT` to
+`cluster/`, which is the same class 6 inheritance the three path fixes
+removed. Git ignores it either way.
+
+The file does not exist yet. This step creates it. Leave `LAMBDA` as the
+placeholder for now and fill the address in at phase 1.1, once the instance
+has one.
 
 `.env` sits at the repository root, and git ignores it. The variable is
 `LAMBDA`, not `LAMBDA_HOST`: that is the name `ssh.sh` and
@@ -105,7 +123,12 @@ to debug the laptop.
 
 **[your hands, in the provider console]**
 
-Ubuntu with CUDA. Note the IP. Put it in `cluster/.env` as `LAMBDA_HOST`.
+Ubuntu with CUDA. Note the IP, and put it in the `.env` from step 0.3 as
+`LAMBDA`, which is the name both scripts test for:
+
+    cd ~/Desktop/tinyharness-lab
+    sed -i '' 's|^LAMBDA=.*|LAMBDA=ubuntu@THE_IP|' .env
+    grep LAMBDA= .env
 
 ### 1.2 Read the real price
 
