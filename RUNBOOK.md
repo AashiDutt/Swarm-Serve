@@ -119,18 +119,69 @@ to debug the laptop.
 
 ## Phase 1 - rent, and start the guard first (box, 10 minutes, your hands)
 
-### 1.1 Rent one A6000
+### 1.1 Settle which SSH key Lambda knows
+
+**[laptop]**
+
+There are two candidates on this laptop and they are different keys. Only
+the one registered in Lambda will let you in, and `.env` must point at that
+one. Compare these fingerprints against Lambda's **SSH keys** page:
+
+    ssh-keygen -lf ~/Desktop/jigglypuff-code/ABI-COURSE.pem
+    ssh-keygen -lf ~/.ssh/id_ed25519_lambda
+
+| key | fingerprint |
+|---|---|
+| `ABI-COURSE.pem` | `SHA256:17SMXdxRdeDLGQ0LJwvv/hMWehTB1EYNlyBBPt/Ghjg` |
+| `id_ed25519_lambda` | `SHA256:6Zefgc/Ituzi0CvU4R/EMu9O7NIfXOQsW8oAeFD6LD4` |
+
+Neither registered? Register one, following `class5/README.md` steps 1 and 2
+in the course repository. The public line to paste comes from:
+
+    ssh-keygen -y -f ~/Desktop/jigglypuff-code/ABI-COURSE.pem
+
+Then set `LAMBDA_SSH_KEY` in `.env` to whichever one Lambda lists. Both are
+already mode 0600, which `ssh` requires.
+
+### 1.2 Launch the instance
 
 **[your hands, in the provider console]**
 
-Ubuntu with CUDA. Note the IP, and put it in the `.env` from step 0.3 as
-`LAMBDA`, which is the name both scripts test for:
+From `class5/README.md` in the course repository, which is the authority on
+these choices:
+
+1. **Instances** then **Launch instance**.
+2. **GPU: 1x A6000.** `DESIGN.md`'s whole capacity argument is about that
+   card: 48 GB, about 768 GB/s, compute capability 8.6, bf16 and no FP8. A
+   different card is a different experiment, and the run has to say so.
+3. **Base image: Lambda Stack 24.04** or **22.04**, labelled **Lambda
+   Stack 2** in some consoles. It carries the NVIDIA driver, CUDA and
+   Python. **Do not pick plain Ubuntu Server**, which carries none of them
+   and turns bring-up into a driver installation on a running meter.
+4. **Filesystem: do not attach.** Persistent storage is billed separately,
+   per GB per month, and nothing here needs to outlive the instance: the
+   artefacts come down over rsync in phase 6.1.
+5. **Firewall: inbound SSH on port 22 only.** Ports 8000, 8001 and 8080 do
+   not go to the internet. `cluster/scripts/ssh.sh` already forwards all
+   three to the laptop over the SSH tunnel, which is both safer and less to
+   configure.
+6. **SSH key:** select the one from step 1.1.
+7. **Launch**, and wait for **Running**. You are not billed while the status
+   reads Booting.
+8. Copy the public IP.
+
+### 1.3 Put the address in .env
+
+**[laptop]**
+
+`LAMBDA` is the name both scripts test for, and it is passed straight to
+`ssh`, so it needs the `ubuntu@` prefix:
 
     cd ~/Desktop/tinyharness-lab
     sed -i '' 's|^LAMBDA=.*|LAMBDA=ubuntu@THE_IP|' .env
     grep LAMBDA= .env
 
-### 1.2 Read the real price
+### 1.4 Read the real price
 
 **[your hands, in the provider console]**
 
@@ -138,13 +189,13 @@ Read the hourly rate off the console. `budget_guard.sh` assumes `1.09`, and
 that assumption was wrong once already: it held `2.18`, a two-GPU price,
 applied to a one-GPU run.
 
-### 1.3 Open the shell
+### 1.5 Open the shell
 
 **[laptop]**
 
     cd ~/Desktop/tinyharness-lab && bash cluster/scripts/ssh.sh
 
-### 1.4 Start the budget guard before anything else
+### 1.6 Start the budget guard before anything else
 
 **[box]**
 
@@ -205,9 +256,18 @@ then not have been on the box at all.
 
     bash cluster/scripts/lambda_setup.sh
 
+On Lambda Stack the driver, CUDA and Python are already there, so this only
+builds the virtual environment and installs `requirements.txt` and vLLM. On
+plain Ubuntu Server it would fail, which is why step 1.2 says not to pick it.
+
 Look for the GPU line naming an A6000 with 49140 MiB. A different card means
 every capacity figure in `DESIGN.md` is about different hardware, and the run
 must say so.
+
+If `nvidia-smi` is missing or reports no GPU, do not try to repair it with
+`apt install`. The instance is CPU-only or on the wrong image. Terminate it
+and launch again from step 1.2 - that is cheaper than debugging it, and the
+course `class5/README.md` says the same.
 
 ### 2.3 Launch one worker with defaults, only to measure
 
