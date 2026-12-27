@@ -1,0 +1,330 @@
+# Runbook: one end-to-end run
+
+Every command, in order, with what to look for and what to do when it does
+not appear. Phases 0 and 7 cost nothing. The meter runs from phase 1 to
+phase 7, so everything that can be done off the clock is in phase 0.
+
+Two machines are involved. **[laptop]** is this repository on your Mac.
+**[box]** is a shell on the rented GPU instance. Each command says which.
+
+A note on what this run does NOT use. `lambda_k3s_hami.sh` and
+`day2_observability.sh` build a k3s cluster with Helm, and
+`lambda_vllm.sh` launches one worker at `--gpu-memory-utilization 0.85`.
+`DESIGN.md` fixes the topology as two plain vLLM processes at 0.425 each, so
+none of those three is on this path. They cost GPU hours and prove nothing
+the design asks for.
+
+---
+
+## Phase 0 - before you rent (laptop, $0, about 30 minutes)
+
+### 0.1 Fix the key and the ignore rule
+
+The key is world-readable, so `ssh` will refuse it, and `*.pem` is not
+ignored in the `jigglypuff-code` repository, so one `git add -A` there would
+publish it.
+
+    chmod 600 ~/Desktop/jigglypuff-code/ABI-COURSE.pem
+    printf '\n*.pem\n*.key\n' >> ~/Desktop/jigglypuff-code/.gitignore
+
+### 0.2 Rotate the exposed credentials
+
+`class2/inside-vllm-anatomy-of-a-high-throughput-llm-inference-system.ipynb`
+cell 3 holds a live `MODAL_TOKEN_SECRET` and `HF_TOKEN` in a tracked file.
+Blank the cell, then rotate both at the provider. They are in shell history
+and in a transcript, so blanking alone does not make them safe.
+
+### 0.3 Write the connection file
+
+`cluster/.env` is read by `ssh.sh` and `sync_to_lambda.sh`. It is ignored by
+git. Fill in the instance address once you have it, in phase 1.
+
+    cat > cluster/.env <<'EOF'
+    LAMBDA_SSH_KEY=/Users/aashidutt/Desktop/jigglypuff-code/ABI-COURSE.pem
+    LAMBDA_HOST=ubuntu@PUT_THE_IP_HERE
+    LAMBDA_CLOUD_API_KEY=
+    LAMBDA_INSTANCE_ID=
+    EOF
+    chmod 600 cluster/.env
+
+### 0.4 Confirm the laptop side still passes
+
+    python3 -m pytest tests/ -q
+
+Expect `418 passed, 1 skipped`. If anything fails, stop. Do not rent a GPU
+to debug the laptop.
+
+---
+
+## Phase 1 - rent, and start the guard first (box, 10 minutes, your hands)
+
+### 1.1 Rent one A6000
+
+Ubuntu with CUDA. Note the IP. Put it in `cluster/.env` as `LAMBDA_HOST`.
+
+### 1.2 Read the real price
+
+Read the hourly rate off the console. `budget_guard.sh` assumes `1.09`, and
+that assumption was wrong once already: it held `2.18`, a two-GPU price,
+applied to a one-GPU run.
+
+### 1.3 Open the shell
+
+    bash cluster/scripts/ssh.sh
+
+### 1.4 Start the budget guard before anything else
+
+On the box, in its own terminal. Replace the rate with the one you just read.
+
+    export LAMBDA_CLOUD_API_KEY=... LAMBDA_INSTANCE_ID=...
+    bash cluster/scripts/budget_guard.sh --rate 1.09 --cap 30
+
+It prints a spend line on each tick and terminates the instance at the cap.
+Starting it after the work, or not at all, is how a forgotten instance costs
+more than the whole experiment.
+
+---
+
+## Phase 2 - bring-up (box, 1 to 2 hours)
+
+### 2.1 Copy the repository up
+
+From the laptop:
+
+    bash cluster/scripts/sync_to_lambda.sh
+
+### 2.2 Environment and dependencies
+
+    bash cluster/scripts/lambda_setup.sh
+
+Look for the GPU line naming an A6000 with 49140 MiB. A different card means
+every capacity figure in `DESIGN.md` is about different hardware, and the run
+must say so.
+
+### 2.3 Launch one worker with defaults, only to measure
+
+Two workers at 0.425 each is the experiment. This first launch is at the
+default so the engine reports what one process actually gets.
+
+    .venv/bin/vllm serve Qwen/Qwen3-4B-Instruct-2507 \
+      --host 127.0.0.1 --port 8000 \
+      --max-model-len 8192 --dtype bfloat16 \
+      --enable-prefix-caching --gpu-memory-utilization 0.425
+
+In the log, find:
+
+    GPU KV cache size: N tokens
+
+That `N` is the only honest capacity figure. `control.capacity` predicts
+165,324 across two workers; if the engine disagrees, the engine is right and
+the prediction gets recorded as wrong.
+
+### 2.4 Start the second worker
+
+In another terminal, same flags, `--port 8001`. Both must be up together
+before calibration, because the second process on a shared card may be left
+with a smaller pool.
+
+### 2.5 Check what the engine actually supports
+
+    python cluster/scripts/verify_engine_capabilities.py --engine http://127.0.0.1:8000
+
+This probes rather than assumes. A gate resting on a capability the engine
+lacks looks like it is working while measuring nothing.
+
+---
+
+## Phase 3 - calibration (box, 30 to 40 minutes)
+
+### 3.1 Derive the profiles from the measured pool
+
+    python cluster/scripts/calibrate_pins.py \
+      --engine http://127.0.0.1:8000 --engine http://127.0.0.1:8001 \
+      --seats 32 --print
+
+Read the derivation. It uses the **smaller** of the two pools and says so.
+When it looks right:
+
+    python cluster/scripts/calibrate_pins.py \
+      --engine http://127.0.0.1:8000 --engine http://127.0.0.1:8001 \
+      --seats 32 --write
+
+### 3.2 Fill the pins by hand
+
+`calibrate_pins.py` prints the list and where each value comes from. Blank
+means unpinned, deliberately: a plausible default would pass a glance and pin
+nothing. Then:
+
+    python -c "from app.harness.pins import require; require()"
+
+Silence means pinned. An exception names the field that is still missing.
+
+### 3.3 Fit the timing
+
+    python cluster/scripts/measure_calibration.py \
+      --engine http://127.0.0.1:8000 --profile normal --repeats 3
+
+This fits prefill rate, inter-token latency and queueing from measurement, so
+every threshold can be traced to a number rather than a guess.
+
+### 3.4 Relaunch both workers through the launcher
+
+Kill the two default-launched workers first. The launcher refuses any value
+it cannot resolve from the pins and the profile, which is what stops a
+"constrained" run from quietly being a normal one.
+
+    python cluster/scripts/launch_engine.py \
+      --engine cluster/engines/vllm-gpu0.yaml --profile normal --print
+
+Review the command, then drop `--print` to run it. Repeat for `vllm-gpu1.yaml`.
+
+### 3.5 Prove the override was honoured
+
+    python cluster/scripts/verify_engine_capabilities.py \
+      --engine http://127.0.0.1:8000 --expect-blocks <kv_blocks from the profile>
+
+vLLM can ignore `--num-gpu-blocks-override`. If it did, the profile is a
+label and not a configuration, and the run must not be reported as
+constrained.
+
+---
+
+## Phase 4 - the gateway and the recorder (box, 10 minutes)
+
+### 4.1 Start the gateway
+
+    PREFILL_URLS=http://127.0.0.1:8000,http://127.0.0.1:8001 \
+    DECODE_URLS=http://127.0.0.1:8000,http://127.0.0.1:8001 \
+    LOCAL_MODEL=Qwen/Qwen3-4B-Instruct-2507 \
+    ORCH_SEATS=32 ORCH_MAX_MODEL_LEN=8192 \
+    ORCH_TENANT_TOKENS_PER_MIN=400000 \
+    ORCH_JOIN_LOG=results/join-normal-baseline.jsonl \
+    SERVE_PORT=8080 python -m control.gateway.serve
+
+`ORCH_TENANT_TOKENS_PER_MIN` must not be the first limiter. If
+`rate_limit_error` dominates the refusals, the run measured the bucket and
+not the GPU, and `analyse` will say so.
+
+### 4.2 Confirm both workers are seen
+
+    curl -s http://127.0.0.1:8080/metrics | grep -E "orch_replica_healthy|orch_kv_free"
+
+Two healthy replicas. One means the fleet is half the size the run claims.
+
+### 4.3 Start the scrape recorder
+
+In its own terminal, for the whole run:
+
+    python cluster/scripts/scrape_loop.py \
+      --engine http://127.0.0.1:8000 --gateway http://127.0.0.1:8080 \
+      --interval 5 --duration 0 --label run
+
+This writes the scrapes as JSONL, so the record survives the instance being
+terminated. The class 5 Prometheus volume was nearly lost; this is the
+answer to that.
+
+---
+
+## Phase 5 - the runs (box, 3.5 to 4.5 hours)
+
+**One fresh gateway per phase.** Token buckets are per minute and per tenant,
+so phases sharing a process spend each other's budget and the later ones read
+as refusals the load did not cause. Restart the gateway from 4.1, changing
+`ORCH_JOIN_LOG`, between every run below.
+
+### 5.1 The 5-agent baseline, three repeats per profile
+
+Required: "overloaded" and the `p99_spread` target are both *defined*
+relative to this, so it is not optional.
+
+    python -m app.loadrunner --url http://127.0.0.1:8080 \
+      --swarms 1 --turns 150 --mode open --rate-per-agent 0.5 \
+      --mix agent --out results/base-normal-r1.jsonl
+
+150 turns at 0.5 a second is 300 seconds, which is the steady five minutes
+the rules in `DESIGN.md` require. 30 would have been one minute, and the
+overload condition is defined over five.
+
+Repeat with `r2`, `r3`. Then switch the profile (phase 3.4) and repeat for
+`constrained` and `severe`.
+
+### 5.2 Freeze the thresholds
+
+Compute the `p99_spread` target from the baseline now, before any 25-agent
+run, and write it into `DESIGN.md`. A threshold chosen after seeing the
+result is not a prediction.
+
+### 5.3 The 25-agent arms
+
+Five swarms of five agents, controls on and off, three repeats, every
+profile.
+
+    python -m app.loadrunner --url http://127.0.0.1:8080 \
+      --swarms 5 --turns 150 --mode open --rate-per-agent 0.5 \
+      --mix agent --out results/arm-normal-on-r1.jsonl
+
+For the other two arms, restart the gateway with `ORCH_CONTROLS` set, and
+change `ORCH_JOIN_LOG` to match. The arm is written onto every join-log row,
+so a file cannot be read as the wrong one.
+
+| `ORCH_CONTROLS` | Admission and seat queue | Placement | What it isolates |
+|---|---|---|---|
+| `off` | none | round robin | a plain reverse proxy: what the plane must beat |
+| `admit` | yes | round robin | what admission alone buys |
+| `on` (default) | yes | prefix-aware | the whole plane |
+
+Three arms rather than two, because with admission and placement both on and
+both off a win could come from either and the artefact would not say which.
+`over_model_len` is still refused at `off`: it is not a control, since the
+engine refuses it too, and letting it through would measure the engine's
+error path instead of the absence of a plane.
+
+### 5.4 Check the overload condition
+
+    python -m control.observability.analyse results/arm-normal-off-r1.jsonl
+
+Overloaded means **both**: live-user p95 at least twice its 5-agent value,
+**and** vLLM reporting waiting requests in at least half the scrapes. If 25
+agents fail it, add two swarms at a time up to 45, and report the count used.
+
+---
+
+## Phase 6 - analysis (box then laptop, 20 minutes)
+
+### 6.1 Bring the artefacts down
+
+From the laptop:
+
+    rsync -av -e "ssh -i ~/Desktop/jigglypuff-code/ABI-COURSE.pem" \
+      ubuntu@PUT_THE_IP_HERE:~/tinyharness-lab/results/ results/
+
+### 6.2 Read every run
+
+    for f in results/arm-*.jsonl; do echo "## $f"; python3 -m control.observability.analyse "$f"; done
+
+Show all three repeats and their range, never the mean alone. Where two
+settings' ranges overlap, the honest statement is that no difference was
+shown.
+
+### 6.3 Execute the notebook
+
+    cd notebook && python3 -c "import nbformat; from nbclient import NotebookClient; nb=nbformat.read('part5.ipynb',as_version=4); NotebookClient(nb,timeout=300,kernel_name='python3',resources={'metadata':{'path':'.'}}).execute(); nbformat.write(nb,'part5.ipynb')"
+
+---
+
+## Phase 7 - tear down (your hands, 2 minutes)
+
+### 7.1 Confirm the artefacts are down
+
+    ls -la results/ && python3 -m control.observability.analyse results/arm-normal-on-r1.jsonl | head -5
+
+### 7.2 Terminate the instance
+
+In the provider console, by hand. Do not leave this to the budget guard: the
+guard is the backstop for a run that overruns, not the plan. The instance
+bills while it exists, idle included.
+
+### 7.3 Record what the run did not show
+
+In `DESIGN.md`, under its own heading. Null results, failed policies and
+unexpected findings go in as they happened.

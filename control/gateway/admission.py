@@ -59,6 +59,40 @@ DEFAULT_TOKENS_PER_MIN = 100_000
 # cannot. Kept in step with cluster/profiles.toml by ORCH_SEATS.
 DEFAULT_SEATS = 32
 
+#: What the control plane is allowed to do, set by ORCH_CONTROLS.
+#:
+#: The experiment compares the plane against no plane, and until this existed
+#: there was no way to run the comparison: should_shed, the deadline check and
+#: the seat queue had no switch, so every arm was a controls-on arm. A result
+#: with nothing to compare it against says nothing about whether the plane
+#: helps.
+#:
+#: Three settings rather than two, because "on" and "off" together cannot
+#: attribute the difference. With admission and placement both off and both
+#: on, a win could come from either, and the artefact would not say which.
+#:
+#: * "off"    - never refuse, never queue, pick round robin. A plain reverse
+#:              proxy, which is what the plane has to beat.
+#: * "admit"  - admission and the seat queue, but still round robin. Isolates
+#:              what admission alone buys.
+#: * "on"     - everything, including prefix-aware placement. The default.
+CONTROL_MODES = ("off", "admit", "on")
+
+
+class _NoQueue:
+    """Stands in for a WorkerQueue when controls are off.
+
+    Every release() call site stays as it is. Guarding each one instead is
+    how one of them comes to be missed, and a missed release holds a seat for
+    the life of the process.
+    """
+
+    def release(self) -> None:
+        return None
+
+
+_NO_QUEUE = _NoQueue()
+
 
 class Gateway:
 
@@ -75,6 +109,16 @@ class Gateway:
         # Must match the engine's --max-model-len. Kept here rather than read
         # from /metrics because vLLM does not export it, so the two are held
         # in step by the pin and by ORCH_MAX_MODEL_LEN, not by guesswork.
+        mode = str(os.environ.get("ORCH_CONTROLS", "on")).strip().lower()
+        if mode not in CONTROL_MODES:
+            raise ValueError(
+                f"ORCH_CONTROLS={mode!r}; expected one of {CONTROL_MODES}. "
+                "A typo here would silently run a controls-on arm and label "
+                "it as something else."
+            )
+        #: See CONTROL_MODES. Recorded on every join-log row, so an artefact
+        #: cannot be read as the wrong arm.
+        self.controls = mode
         self.max_model_len = int(
             os.environ.get("ORCH_MAX_MODEL_LEN", MAX_MODEL_LEN)
             if max_model_len is None
@@ -135,6 +179,7 @@ class Gateway:
                 pod=pod,
                 gateway_s=time.perf_counter() - t0,
                 estimate_s=req.estimate_s,
+                controls=self.controls,
             )
         if getattr(req, "identity", None) is None:
             METRICS.inc_unattributed()
@@ -162,13 +207,18 @@ class Gateway:
                 f"{req.prompt_tokens} prompt + {req.max_new_tokens} reserved"
                 f" exceeds the {self.max_model_len} token context window",
             )
-        if self._over_cap(req, now):
+        # over_model_len above this line is not a control. A request that
+        # cannot fit the context window is refused by the engine too, so
+        # letting it through would measure the engine's error path rather
+        # than the absence of a control plane.
+        admitting = self.controls != "off"
+        if admitting and self._over_cap(req, now):
             return self._refused(req, "tenant_tokens", t0, now, "tenant tokens/min cap")
 
         fleet = self._publish_fleet(now)
         estimate = estimate_total(fleet, req.prompt_tokens, req.max_new_tokens) if fleet.replicas else None
         req.estimate_s = estimate
-        if fleet.replicas:
+        if fleet.replicas and admitting:
             reason = should_shed(fleet, req.prompt_tokens + req.max_new_tokens)
             if reason is None and estimate is not None and estimate > req.timeout_s:
                 reason = "deadline_unmeetable"
@@ -179,9 +229,10 @@ class Gateway:
         # going to be served, so the clock changes meaning.
         admit_s = time.perf_counter() - t0
 
-        queued = self._queue_gate(req, now)
-        if queued:
-            return self._refused(req, queued, t0, now, queued, estimate)
+        if admitting:
+            queued = self._queue_gate(req, now)
+            if queued:
+                return self._refused(req, queued, t0, now, queued, estimate)
 
         result = self.router.place(req)
         if isinstance(result, Shed):
@@ -195,15 +246,20 @@ class Gateway:
         # waits here until a seat is free. It is never sent back to Place:
         # a bounce would throw away the prefix the placement was made for and
         # would hide the wait inside a retry.
-        queue = self.queues.for_worker(result.decode.id)
-        expired = queue.acquire(
-            request_id=req.id, tenant=req.tenant, timeout_s=req.timeout_s
-        )
-        if expired:
-            self._drop_queue(req.id)
-            return self._refused(
-                req, expired, t0, now, "waited past its own deadline", estimate
+        # With controls off there is no seat queue: the request goes straight
+        # at the engine and waits in vLLM's own waiting set instead, which is
+        # the behaviour the plane exists to improve on. A request waiting
+        # there cannot be ordered, cannot be refused and cannot be reported.
+        queue = self.queues.for_worker(result.decode.id) if admitting else _NO_QUEUE
+        if admitting:
+            expired = queue.acquire(
+                request_id=req.id, tenant=req.tenant, timeout_s=req.timeout_s
             )
+            if expired:
+                self._drop_queue(req.id)
+                return self._refused(
+                    req, expired, t0, now, "waited past its own deadline", estimate
+                )
 
         # The queue gate, the placement decision and the wait for a seat.
         # This is everything the gateway costs before the engine sees

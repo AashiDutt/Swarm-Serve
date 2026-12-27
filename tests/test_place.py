@@ -318,3 +318,71 @@ def test_a_busy_holder_releases_the_pin():
                        tokens_in_flight=99, waiting=99, running=0, kv_free_ratio=0.2)
     workers = _pool("a")
     assert router._sticky([(workers[0], swamped)], _req(prefix_hash="t:p")) is None
+
+
+# --------------------------------------------- the arms the experiment needs
+
+def test_controls_off_never_refuses_and_never_queues(monkeypatch):
+    """Until ORCH_CONTROLS existed there was no controls-off arm at all.
+
+    should_shed, the deadline check and the seat queue had no switch, so
+    every arm was a controls-on arm and the experiment had nothing to
+    compare its result against.
+    """
+    import control.gateway.admission as A
+    from control.router.pools import FakeWorker
+
+    monkeypatch.setenv("ORCH_CONTROLS", "off")
+    w = FakeWorker("w0", kv_capacity=1_000)        # tiny, so controls WOULD shed
+    gw = A.Gateway(A.Router([w], [w]), tokens_per_min=1)
+    req = _req(id="big", prompt_tokens=900, max_new_tokens=64)
+    assert gw.controls == "off"
+    # A 1 token/min bucket would refuse this instantly with controls on.
+    assert gw.handle(req).status == 200
+
+
+def test_controls_on_does_refuse_the_same_request(monkeypatch):
+    """The companion to the test above: the arms must actually differ."""
+    import control.gateway.admission as A
+    from control.router.pools import FakeWorker
+
+    monkeypatch.setenv("ORCH_CONTROLS", "on")
+    w = FakeWorker("w0", kv_capacity=1_000)
+    gw = A.Gateway(A.Router([w], [w]), tokens_per_min=1)
+    assert gw.handle(_req(id="big", prompt_tokens=900, max_new_tokens=64)).status != 200
+
+
+def test_an_unknown_controls_value_is_refused(monkeypatch):
+    """A typo must not silently run a controls-on arm under another label."""
+    import control.gateway.admission as A
+    from control.router.pools import FakeWorker
+
+    monkeypatch.setenv("ORCH_CONTROLS", "offf")
+    w = FakeWorker("w0", kv_capacity=1_000)
+    with pytest.raises(ValueError, match="ORCH_CONTROLS"):
+        A.Gateway(A.Router([w], [w]))
+
+
+def test_placement_is_round_robin_unless_controls_are_fully_on(monkeypatch):
+    """Otherwise a win could come from placement or from admission, and the
+    artefact would not say which."""
+    monkeypatch.setenv("ORCH_CONTROLS", "admit")
+    shared = _pool("a", "b")
+    router = R.Router(shared, shared)
+    picked = [router.place(_req(id=f"r{i}")).decode.id for i in range(6)]
+    assert picked == ["a", "b", "a", "b", "a", "b"]
+
+
+def test_over_model_len_is_refused_even_with_controls_off(monkeypatch):
+    """Not a control. The engine refuses it too, so letting it through would
+    measure the engine's error path rather than the absence of a plane."""
+    import control.gateway.admission as A
+    from control.router.pools import FakeWorker
+
+    monkeypatch.setenv("ORCH_CONTROLS", "off")
+    monkeypatch.setenv("ORCH_MAX_MODEL_LEN", "8192")
+    w = FakeWorker("w0", kv_capacity=1_000_000)
+    gw = A.Gateway(A.Router([w], [w]))
+    resp = gw.handle(_req(id="long", prompt_tokens=8_000, max_new_tokens=512))
+    assert resp.status == 400
+    assert resp.reason == "over_model_len"

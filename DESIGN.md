@@ -169,7 +169,38 @@ through one gateway process. Token buckets are per minute and per tenant, so
 the later phases spent the earlier ones' budget and read as refusals the load
 had not caused. Each phase gets a fresh gateway now.
 
-418 tests pass.
+**Then: could the comparison arm be run at all?** It could not. `should_shed`,
+the deadline check and the seat queue had no switch, so every arm was a
+controls-on arm, and a result with nothing to compare it against says nothing
+about whether the plane helps. `ORCH_CONTROLS` now selects three arms - `off`
+(never refuse, never queue, round robin: a plain reverse proxy), `admit`
+(admission and the seat queue, still round robin) and `on` (everything,
+including prefix-aware placement). Three rather than two, because with
+admission and placement both on and both off a win could come from either and
+the artefact would not say which. The arm is written onto every join-log row.
+`over_model_len` is still refused at `off`, because the engine refuses it too
+and letting it through would measure the engine's error path.
+
+Verified against the stubs: `off` and `admit` split 35/35 by round robin, `on`
+splits 49/21 by prefix.
+
+**Read nothing into the stub arms' latencies.** `on` measured a WORSE p99
+than `off` there - 0.405s against 0.347s - and that is an artefact, not a
+finding. The stub simulates prefill arithmetically and caches nothing, so
+prefix affinity buys it no compute while still concentrating load on one
+worker. On a real engine the reuse is real. Whether it pays for the imbalance
+is the GPU question, and the stub cannot answer it in either direction.
+
+**`RUNBOOK.md`** holds the command sequence, laptop and box, phase by phase.
+The one step that had no command - turning the engine's measured KV pool into
+the profile pins - is now `cluster/scripts/calibrate_pins.py`. It reads
+`num_gpu_blocks` and `block_size` from each worker's own
+`vllm:cache_config_info`, takes the smaller of the two pools because the
+second process on a shared card may be left with less, and writes the derived
+numbers into `profiles.toml` by line so the file keeps its comments. It
+touches `pins.toml` never, and prints what a human must still supply.
+
+424 tests pass.
 
 **Measured spans, two swarms against stubs:**
 

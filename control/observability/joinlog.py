@@ -60,6 +60,7 @@ class JoinLog:
         pod: str | None,
         gateway_s: float,
         estimate_s: float | None = None,
+        controls: str | None = None,
     ) -> None:
         """Record one gateway decision.
 
@@ -75,6 +76,9 @@ class JoinLog:
                 self._header_written = True
 
             identity = getattr(req, "identity", None)
+            # Which arm produced this row. Without it, a controls-off file
+            # and a controls-on file are told apart only by their name, and a
+            # mislabelled artefact is worse than a missing one.
             event: dict[str, Any] = {
                 "request_id": getattr(req, "id", None),
                 "tenant": getattr(req, "tenant", None),
@@ -89,6 +93,7 @@ class JoinLog:
                 "gateway_s": round(float(gateway_s), 6),
                 "estimate_s": None if estimate_s is None else round(float(estimate_s), 4),
                 "attributed": identity is not None,
+                "controls": controls,
             }
             if identity is not None:
                 event.update(identity.to_event())

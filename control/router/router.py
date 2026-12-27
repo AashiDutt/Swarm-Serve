@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import os
 import random
+import threading
 import time
 from collections.abc import Callable, Sequence
 
 from control.gateway.metrics import METRICS
 from control.gateway.signals import place_score, score_load
 from control.router.planner import plan as plan_replicas
+from control.store.cache import get_store
 from control.gateway.types import (
     KV_SATURATION,
     STALE_S,
@@ -135,11 +137,32 @@ class Router:
         self.decode = list(decode)
         self.policy = policy
         self.tau = tau
+        #: Round-robin cursor, used only when ORCH_CONTROLS is not "on".
+        self._rr = 0
+        self._rr_lock = threading.Lock()
         self.rng = rng or random.Random()
         self.last_decode_scorers: list[Scorer] = []
         self.last_prefill_scorers: list[Scorer] = []
 
     plan = staticmethod(plan_replicas)
+
+    def _place_round_robin(self, req: Request) -> Handoff | Shed:
+        healthy = [w for w in self.decode if self._healthy(w)] or list(self.decode)
+        if not healthy:
+            return Shed(
+                status=503,
+                error="server_is_overloaded",
+                reason="no_eligible_pod",
+                message="no worker",
+            )
+        with self._rr_lock:
+            worker = healthy[self._rr % len(healthy)]
+            self._rr += 1
+        return Handoff(prefill=worker, decode=worker)
+
+    def _healthy(self, worker) -> bool:
+        sample = get_store().get_replica(getattr(worker, "id", ""))
+        return bool(sample is None or getattr(sample, "healthy", True))
 
     def colocated(self) -> bool:
         """True when the two pools are the same workers.
@@ -152,6 +175,12 @@ class Router:
         return {w.id for w in self.prefill} == {w.id for w in self.decode}
 
     def place(self, req: Request) -> Handoff | Shed:
+        if os.environ.get("ORCH_CONTROLS", "on").strip().lower() != "on":
+            # Round robin. With controls off or admit-only, placement must
+            # not be prefix-aware: if it were, a win could come from
+            # placement or from admission and the artefact would not say
+            # which. Round robin is what a plain proxy does.
+            return self._place_round_robin(req)
 
         if not req.force_phase and os.environ.get("LAB_SPLIT", "phase") == "capability":
             return self._place_capability(req)
