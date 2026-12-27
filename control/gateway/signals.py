@@ -12,6 +12,16 @@ AGING_GAIN = 1.0
 MAX_NUM_SEQS = 8
 QUEUE_BUDGET_S = 1.0
 QUEUE_FLOOR = 32
+# How far one replica's recent mean TTFT may sit above the fleet median
+# before admission treats it as a straggler rather than as noise.
+#
+# 3.0 is a decision, not a measurement. Two co-located workers on one card
+# share compute, so a 2x difference is ordinary contention. A worker three
+# times slower than its twin is doing something else: a gray failure, a
+# long-sequence hostage, or an ECC-throttled SM.
+TAIL_SPREAD_RATIO = 3.0
+# Below this many first tokens in the interval the ratio is noise.
+TAIL_SPREAD_MIN_SAMPLES = 5
 MAX_MODEL_LEN = 16384
 W_PREFIX = 2.0
 W_LOAD = 1.0
@@ -23,6 +33,10 @@ SHED_HTTP: dict[str, tuple[int, int | None, str]] = {
     "kv_pressure": (503, 5, "server_is_overloaded"),
     "queue_depth": (503, 5, "server_is_overloaded"),
     "no_headroom": (503, 5, "server_is_overloaded"),
+    # A straggler is not a capacity problem, so the retry is short: the
+    # fleet still has healthy replicas and the router will avoid the slow one.
+    "p99_spread": (503, 2, "server_is_overloaded"),
+    "timeout_queue": (503, 2, "server_is_overloaded"),
 }
 
 
@@ -48,6 +62,47 @@ class ReplicaSample:
     kv_capacity_tokens: int | None = None
     healthy: bool = True
     from_engine: bool = False
+    # The ttft counters as they stood when this replica was last sampled.
+    # vLLM exports a running sum and count, so a lifetime mean would lag by
+    # the whole run. Carrying the previous pair lets the interval be read
+    # instead, which is what a straggler shows up in.
+    prev_ttft_sum: float = 0.0
+    prev_ttft_count: float = 0.0
+
+    @property
+    def interval_ttft_s(self) -> float | None:
+        """Mean TTFT over the tokens produced since the previous sample.
+
+        None when no first token was produced in the interval. That is not
+        the same as a fast replica, and must not be read as one.
+        """
+        d_count = self.ttft_count - self.prev_ttft_count
+        if d_count <= 0:
+            return None
+        d_sum = self.ttft_sum - self.prev_ttft_sum
+        if d_sum < 0:
+            # The engine restarted and its counters went back to zero.
+            return None
+        return d_sum / d_count
+
+    @property
+    def interval_ttft_count(self) -> float:
+        return max(0.0, self.ttft_count - self.prev_ttft_count)
+
+    def carry_from(self, previous: "ReplicaSample | None") -> "ReplicaSample":
+        """Copy the previous sample's counters onto this one.
+
+        Called where a sample replaces an older one, so every reader of a
+        stored sample can see an interval without holding history itself.
+        """
+        if previous is None:
+            return self
+        if previous.ttft_count > self.ttft_count:
+            # Counters went backwards: the engine restarted. Start again.
+            return self
+        self.prev_ttft_sum = previous.ttft_sum
+        self.prev_ttft_count = previous.ttft_count
+        return self
 
     def to_dict(self) -> dict:
         return {
@@ -68,6 +123,8 @@ class ReplicaSample:
             "kv_capacity_tokens": self.kv_capacity_tokens,
             "healthy": self.healthy,
             "from_engine": self.from_engine,
+            "prev_ttft_sum": self.prev_ttft_sum,
+            "prev_ttft_count": self.prev_ttft_count,
         }
 
     @classmethod
@@ -95,6 +152,8 @@ class ReplicaSample:
             ),
             healthy=bool(raw.get("healthy", True)),
             from_engine=bool(raw.get("from_engine", False)),
+            prev_ttft_sum=float(raw.get("prev_ttft_sum") or 0),
+            prev_ttft_count=float(raw.get("prev_ttft_count") or 0),
         )
 
 
@@ -160,6 +219,47 @@ class Fleet:
         return INTER_TOKEN_S
 
 
+def tail_spread(fleet: Fleet) -> float | None:
+    """How far the slowest replica sits above the fleet's median.
+
+    This is NOT a true p99. vLLM exports `time_to_first_token_seconds` as a
+    sum and a count, not as quantiles, so the finest honest reading is a mean
+    per replica over one scrape interval. What the ratio catches is the
+    straggler case from the failure-modes deck: one rank slow, the fleet
+    average still fine, and the tail of every request routed to it ruined.
+
+    None when there are fewer than two replicas with enough first tokens in
+    the interval to compare. Returning 1.0 there would claim a healthy fleet
+    on no evidence.
+    """
+    means = [
+        value
+        for replica in fleet.replicas
+        if replica.healthy
+        and replica.interval_ttft_count >= TAIL_SPREAD_MIN_SAMPLES
+        and (value := replica.interval_ttft_s) is not None
+        and value > 0
+    ]
+    if len(means) < 2:
+        return None
+    means.sort()
+    slowest = means[-1]
+    # The baseline is the median of the OTHERS, not of the whole fleet.
+    #
+    # With an even number of replicas the straggler sits in the half that
+    # sets the median and drags it up with itself. At two replicas - which is
+    # this project's own shape, two workers on one card - max/median can
+    # never exceed 2.0 however slow one of them is, so a threshold above 2
+    # would never fire. Dropping the slowest from the baseline is what makes
+    # the ratio mean "slower than the rest" at every fleet size.
+    rest = means[:-1]
+    mid = len(rest) // 2
+    baseline = rest[mid] if len(rest) % 2 else (rest[mid - 1] + rest[mid]) / 2.0
+    if baseline <= 0:
+        return None
+    return slowest / baseline
+
+
 def should_shed(fleet: Fleet, est_tokens: int) -> str | None:
     if not fleet.replicas or fleet.stale_for() > STALE_S:
         return "no_signal"
@@ -173,6 +273,12 @@ def should_shed(fleet: Fleet, est_tokens: int) -> str | None:
         return "queue_depth"
     if fleet.headroom_tokens < est_tokens:
         return "no_headroom"
+    # Checked last. A straggler is a reason to refuse only once the ordinary
+    # capacity gates are satisfied; otherwise the more specific reason is the
+    # one worth recording.
+    spread = tail_spread(fleet)
+    if spread is not None and spread > TAIL_SPREAD_RATIO:
+        return "p99_spread"
     return None
 
 

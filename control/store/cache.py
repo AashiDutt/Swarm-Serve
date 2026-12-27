@@ -79,7 +79,9 @@ class MemoryStore:
         self._fleet = {sample.pod_id: sample for sample in samples}
 
     def put_replica(self, sample: ReplicaSample) -> None:
-        self._fleet[sample.pod_id] = sample
+        # Carry the previous counters forward, so every reader can see the
+        # interval rather than the lifetime average.
+        self._fleet[sample.pod_id] = sample.carry_from(self._fleet.get(sample.pod_id))
 
     def retain(self, pod_ids: set[str]) -> None:
         self._fleet = {pod_id: sample for pod_id, sample in self._fleet.items() if pod_id in pod_ids}
@@ -252,6 +254,7 @@ class RedisStore:
         pipe.execute()
 
     def put_replica(self, sample: ReplicaSample) -> None:
+        sample = sample.carry_from(self.get_replica(sample.pod_id))
         self.redis.hset(FLEET, sample.pod_id, json.dumps(sample.to_dict()))
 
     def retain(self, pod_ids: set[str]) -> None:

@@ -45,7 +45,6 @@ class Gateway:
         # Off unless a run asks for it (ORCH_JOIN_LOG). A unit test must not
         # append to a run's artefact.
         self.join_log = join_log if join_log is not None else joinlog_from_env()
-        self._estimate: float | None = None
         if tokens_per_min is None:
             # Per-tenant policy, with a default for anyone unlisted.
             self.tokens_per_min = DEFAULT_TOKENS_PER_MIN
@@ -76,11 +75,8 @@ class Gateway:
         place and queue" becomes a claim rather than a check.
         """
         t0 = time.perf_counter()
-        self._estimate = None
-        try:
-            resp = self._decide(req, t0)
-        finally:
-            pass
+        req.estimate_s = None
+        resp = self._decide(req, t0)
         if self.join_log is not None:
             handoff = getattr(resp, "handoff", None)
             pod = None
@@ -94,7 +90,7 @@ class Gateway:
                 reason=getattr(resp, "reason", None),
                 pod=pod,
                 gateway_s=time.perf_counter() - t0,
-                estimate_s=self._estimate,
+                estimate_s=req.estimate_s,
             )
         if getattr(req, "identity", None) is None:
             METRICS.inc_unattributed()
@@ -110,7 +106,7 @@ class Gateway:
 
         fleet = self._publish_fleet(now)
         estimate = estimate_total(fleet, req.prompt_tokens, req.max_new_tokens) if fleet.replicas else None
-        self._estimate = estimate
+        req.estimate_s = estimate
         if fleet.replicas:
             reason = should_shed(fleet, req.prompt_tokens + req.max_new_tokens)
             if reason is None and estimate is not None and estimate > req.timeout_s:

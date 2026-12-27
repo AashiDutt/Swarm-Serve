@@ -80,6 +80,13 @@ class Request:
     # means no token was produced, which is not the same as zero.
     engine_ttft_s: float | None = field(default=None, repr=False, compare=False)
 
+    # What admission predicted this request would take, in seconds. It lives
+    # on the request and not on the Gateway because the gateway object is
+    # shared by every thread of a ThreadingHTTPServer: one field there is
+    # overwritten by whichever request runs next, so the join log recorded
+    # another request's estimate.
+    estimate_s: float | None = field(default=None, repr=False, compare=False)
+
 def request_messages(req: Request) -> list:
     if req.messages:
         return req.messages
