@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 
@@ -60,6 +60,41 @@ def queue_multiplier(rho: float, c2: float | None) -> float | None:
 
 
 @dataclass
+class ClassReport:
+    """One workload class on its own.
+
+    A p50 and a p99 over a mixed run describe the MIX. Change the weights and
+    both move without anything about the system having changed, so a figure
+    quoted without its class is not a figure about the system.
+    """
+
+    name: str
+    turns: int
+    served: int
+    refused: int
+    prompt_tokens: int
+    max_tokens: int
+    ttft_p50: float | None
+    ttft_p99: float | None
+    total_p99: float | None
+
+
+def workload_cv2(rows: list[dict]) -> float | None:
+    """Cv2 of what was ASKED for, not of what it took.
+
+    Zero means every request was the same shape, and then any spread in the
+    measured latency came from the scheduler rather than from the work. This
+    is the number that says whether a run tested the queueing result at all.
+    """
+    sizes = [
+        float(r["prompt_tokens"]) + float(r["max_tokens"])
+        for r in rows
+        if r.get("prompt_tokens") and r.get("max_tokens")
+    ]
+    return cv2(sizes)
+
+
+@dataclass
 class Report:
     turns: int
     served: int
@@ -80,6 +115,11 @@ class Report:
     #: load generator itself queued, so the measured latency is optimistic.
     #: None in a closed-loop run, which has no timetable to fall behind.
     late_p99_s: float | None
+    #: Cv2 of the requested sizes. None when the artefact does not record
+    #: them, 0.0 when every request was identical.
+    workload_cv2: float | None = None
+    #: Per workload class. Empty for a run that recorded no class.
+    classes: list[ClassReport] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -96,6 +136,15 @@ class Report:
         ]
         for reason, n in sorted(self.reasons.items(), key=lambda kv: -kv[1]):
             out.append(f"  {reason:<22} {n}")
+        top = max(self.reasons, key=lambda k: self.reasons[k], default=None)
+        if top == "rate_limit_error" and self.refused > self.served:
+            # Otherwise this reads as a capacity result, and it is not one.
+            out.append(
+                "  ^ the token bucket refused more than the fleet served, so"
+                " this run measures the bucket and not the GPU. Raise"
+                " ORCH_TENANT_TOKENS_PER_MIN and run it again before quoting"
+                " any capacity figure from it."
+            )
         out += [
             f"ttft p50       {_s(self.ttft_p50)}",
             f"ttft p95       {_s(self.ttft_p95)}",
@@ -121,6 +170,28 @@ class Report:
                 " the load generator fell behind its own timetable, so these"
                 " latencies are optimistic"
             )
+        if self.workload_cv2 is not None:
+            out.append(f"workload Cv2   {_s(self.workload_cv2, '')}")
+            if self.workload_cv2 == 0.0:
+                out.append(
+                    "  every request the same shape, so the spread below is"
+                    " the scheduler's and not the work's"
+                )
+        if self.classes:
+            out.append("")
+            out.append(
+                f"{'class':<10}{'turns':>6}{'served':>7}{'refused':>8}"
+                f"{'in':>7}{'out':>6}{'p50':>9}{'p99':>9}{'total p99':>11}"
+            )
+            out.append("-" * 73)
+            for c in self.classes:
+                out.append(
+                    f"{c.name:<10}{c.turns:>6}{c.served:>7}{c.refused:>8}"
+                    f"{c.prompt_tokens:>7}{c.max_tokens:>6}"
+                    f"{_s(c.ttft_p50):>9}{_s(c.ttft_p99):>9}"
+                    f"{_s(c.total_p99):>11}"
+                )
+            out.append("")
         if self.ttft_cv2 is not None:
             for rho in (0.5, 0.8, 0.9):
                 mult = queue_multiplier(rho, self.ttft_cv2)
@@ -130,6 +201,35 @@ class Report:
                     f"   (Poisson would say {plain:.1f}x)"
                 )
         return out
+
+
+def _classes(rows: list[dict]) -> list[ClassReport]:
+    names = [r.get("workload") for r in rows if r.get("workload")]
+    if not names or len(set(names)) < 2:
+        # One class is the whole run, and the table would repeat it.
+        return []
+    out: list[ClassReport] = []
+    for name in sorted(set(names)):
+        mine = [r for r in rows if r.get("workload") == name]
+        served = [r for r in mine if int(r.get("status", 0)) == 200]
+        ttfts = [float(r["ttft_s"]) for r in served if r.get("ttft_s") is not None]
+        totals = [float(r["total_s"]) for r in served if r.get("total_s") is not None]
+        out.append(
+            ClassReport(
+                name=str(name),
+                turns=len(mine),
+                served=len(served),
+                refused=sum(1 for r in mine if 400 <= int(r.get("status", 0)) < 600),
+                prompt_tokens=int(mine[0].get("prompt_tokens") or 0),
+                max_tokens=int(mine[0].get("max_tokens") or 0),
+                ttft_p50=percentile(ttfts, 0.50),
+                ttft_p99=percentile(ttfts, 0.99),
+                total_p99=percentile(totals, 0.99),
+            )
+        )
+    # Smallest first, so the table reads as a size ladder.
+    out.sort(key=lambda c: c.prompt_tokens + c.max_tokens)
+    return out
 
 
 def load_rows(path: Path) -> list[dict]:
@@ -180,6 +280,8 @@ def report(rows: list[dict]) -> Report:
         parse_ok=sum(1 for r in judged if r.get("parse_ok")),
         needs_human=sum(1 for r in judged if r.get("needs_human")),
         late_p99_s=percentile(lates, 0.99),
+        workload_cv2=workload_cv2(rows),
+        classes=_classes(rows),
     )
 
 

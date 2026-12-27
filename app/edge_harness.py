@@ -37,13 +37,34 @@ def behavior_local_qwen_alias() -> BehaviorResult:
     passed = g.ok
     return BehaviorResult("local-qwen-alias", passed, f"local-qwen-alias  ok={g.ok}")
 
-def behavior_clamp_max_tokens() -> BehaviorResult:
-    g = inspect(_text(max_tokens=9_999))
-    passed = g.ok and g.payload.get("max_tokens") == MAX_NEW_TOKENS
+def behavior_refuse_max_tokens() -> BehaviorResult:
+    """An over-ceiling reservation is refused, not quietly shrunk.
+
+    This behaviour used to assert the clamp. A caller asking for more than
+    the ceiling got the ceiling, with nothing in the reply or the record to
+    say so, and the answer came back truncated. The caller cannot detect
+    that; a 400 it can.
+    """
+    g = inspect(_text(max_tokens=MAX_NEW_TOKENS + 1))
+    passed = (not g.ok) and g.reason == "max_tokens_too_large"
+    kept = g.payload.get("max_tokens")
     return BehaviorResult(
-        "clamp-max-tokens",
+        "refuse-max-tokens",
         passed,
-        f"clamp-max-tokens  ok={g.ok} max_tokens={g.payload.get('max_tokens')}",
+        f"refuse-max-tokens  ok={g.ok} reason={g.reason} max_tokens={kept}",
+        {"max_tokens": kept, "reason": g.reason},
+    )
+
+
+def behavior_keeps_the_reservation() -> BehaviorResult:
+    """A reservation within the ceiling reaches the gateway unchanged."""
+    want = 1_024
+    g = inspect(_text(max_tokens=want))
+    passed = g.ok and g.payload.get("max_tokens") == want
+    return BehaviorResult(
+        "keeps-the-reservation",
+        passed,
+        f"keeps-the-reservation  ok={g.ok} max_tokens={g.payload.get('max_tokens')}",
         {"max_tokens": g.payload.get("max_tokens")},
     )
 
@@ -65,7 +86,8 @@ def behavior_pass_text() -> BehaviorResult:
 BEHAVIORS: dict[str, Callable[[], BehaviorResult]] = {
     "unknown-model": behavior_unknown_model,
     "local-qwen-alias": behavior_local_qwen_alias,
-    "clamp-max-tokens": behavior_clamp_max_tokens,
+    "refuse-max-tokens": behavior_refuse_max_tokens,
+    "keeps-the-reservation": behavior_keeps_the_reservation,
     "empty-prompt": behavior_empty_prompt,
     "vision-needs-image": behavior_vision_needs_image,
     "pass-text": behavior_pass_text,

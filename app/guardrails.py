@@ -3,7 +3,23 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-MAX_NEW_TOKENS = 512
+#: Default reservation when the caller names none.
+DEFAULT_NEW_TOKENS = 512
+
+#: The largest reservation a caller may make. It used to be 512 and it used
+#: to CLAMP: a caller asking for 1,024 got 512, with no refusal, no warning
+#: and nothing in the record. Three things followed.
+#:
+#: * The reply came back truncated, so parse_ok failed on a diff that was cut
+#:   in half, and the model was blamed for a limit the gateway imposed.
+#: * Admission reserved 512 while the caller expected 1,024, so the capacity
+#:   arithmetic was done on a number nobody had asked for.
+#: * "max_tokens is a reservation, not a hint" was not true of this gateway.
+#:
+#: It now refuses instead, and the ceiling is the engine's own context window
+#: rather than an app-level constant, because that is the bound that actually
+#: exists. ORCH_MAX_MODEL_LEN keeps it in step with the engine.
+MAX_NEW_TOKENS = int(os.environ.get("ORCH_MAX_MODEL_LEN", 16384))
 # An agent turn carrying a system prompt, a tool schema and a few files runs
 # to 4,000 tokens, which is roughly 16,000 characters. The old 8,000 limit
 # rejected every one of them at the door. Characters are a crude proxy, kept
@@ -36,8 +52,8 @@ def inspect(payload: dict) -> Guard:
 
     tokens = body.get("max_tokens", body.get("max_new_tokens"))
     if tokens is None:
-        body["max_tokens"] = MAX_NEW_TOKENS
-        tokens = MAX_NEW_TOKENS
+        body["max_tokens"] = DEFAULT_NEW_TOKENS
+        tokens = DEFAULT_NEW_TOKENS
     if tokens is not None:
         try:
             n = int(tokens)
@@ -46,8 +62,18 @@ def inspect(payload: dict) -> Guard:
         if n <= 0:
             return Guard(False, 400, "bad_max_tokens", "max_tokens must be > 0", body)
         if n > MAX_NEW_TOKENS:
-            body["max_tokens"] = MAX_NEW_TOKENS
-            body.pop("max_new_tokens", None)
+            # Refuse, do not shrink. A truncated answer is worse than a
+            # refused one: the caller cannot tell it happened, and the
+            # reservation the gateway then plans with is not the one asked
+            # for. The gateway's own over_model_len check narrows this
+            # further, against prompt + reservation together.
+            return Guard(
+                False,
+                400,
+                "max_tokens_too_large",
+                f"max_tokens {n} exceeds the {MAX_NEW_TOKENS} token ceiling",
+                body,
+            )
 
     text = _message_text(body)
     if len(text) > MAX_PROMPT_CHARS:

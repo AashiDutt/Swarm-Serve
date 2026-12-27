@@ -15,6 +15,7 @@ SHED_REASONS = frozenset(
         "no_headroom",
         "no_signal",
         "deadline_unmeetable",
+        "over_model_len",
         "p99_spread",
         "no_eligible_pod",
         "slice_oom",

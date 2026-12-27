@@ -52,10 +52,13 @@ def test_a_greedy_batch_tenant_cannot_starve_the_interactive_one() -> None:
     """The optimizer runs as `batch`. This is the test that says it cannot
     take the GPU away from a live user turn."""
     gw = _gw()
-    cost = 30_000
+    # Under the context window on purpose. A 30,000-token prompt is now
+    # refused at the door as over_model_len before any budget is consulted,
+    # which is correct and would make this test measure the wrong gate.
+    cost = 8_000
 
     refused_batch = 0
-    for i in range(6):                       # 180k against an 80k bucket
+    for i in range(12):                      # 96k against an 80k bucket
         r = _req("batch", n_in=cost, n_out=0)
         r.id = f"batch-{i}"
         if gw.handle(r).status == 429:

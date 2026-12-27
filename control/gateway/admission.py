@@ -9,6 +9,7 @@ from control.gateway.queue import enqueue
 from control.gateway.workerqueue import QueueSet
 from control.gateway.metrics import METRICS
 from control.gateway.signals import (
+    MAX_MODEL_LEN,
     QUEUE_BUDGET_S,
     QUEUE_FLOOR,
     ReplicaSample,
@@ -32,7 +33,25 @@ DEFAULT_TENANT_TOKENS: dict[str, int] = {
     "interactive": 150_000,
     "batch": 80_000,
 }
-DEFAULT_TOKENS_PER_MIN = 20_000
+# A tenant not named above. 20,000 was too small to survive the first round
+# of a single swarm: five agents at the agent mix's mean of about 5,000
+# tokens a turn is 25,000, so the fifth agent of the first minute was refused
+# before the GPU had been asked anything. A dry run against the real workload
+# refused 59 of 75 turns as rate_limit_error, and an earlier run that sent
+# 341-token requests served 75 of 75 and looked like a pass.
+#
+# That is the same bug the comment above describes, one level up, and the
+# lesson is the one this project keeps relearning: a constant that was never
+# checked against the workload is not a policy.
+#
+# This number is NOT measured. It is four turns per agent per minute for a
+# five-agent swarm at the mix's mean, which is a guess about arrival rate and
+# nothing more. In a capacity run it must not be the first limiter: the
+# experiment is about where KV and seats bind, and a bucket that fires first
+# turns every result into a measurement of the bucket. Set
+# ORCH_TENANT_TOKENS_PER_MIN per run, and read the refusal reasons before
+# believing any capacity figure.
+DEFAULT_TOKENS_PER_MIN = 100_000
 
 # Seats per worker: the engine's own max_num_seqs. The gateway holds a
 # request in its own queue rather than handing it to a full engine, because a
@@ -50,14 +69,25 @@ class Gateway:
         tenant_tokens: dict[str, int] | None = None,
         join_log: JoinLog | None = None,
         seats: int | None = None,
+        max_model_len: int | None = None,
     ) -> None:
         self.router = router
+        # Must match the engine's --max-model-len. Kept here rather than read
+        # from /metrics because vLLM does not export it, so the two are held
+        # in step by the pin and by ORCH_MAX_MODEL_LEN, not by guesswork.
+        self.max_model_len = int(
+            os.environ.get("ORCH_MAX_MODEL_LEN", MAX_MODEL_LEN)
+            if max_model_len is None
+            else max_model_len
+        )
         self.queues = QueueSet(
             int(os.environ.get("ORCH_SEATS", DEFAULT_SEATS)) if seats is None else seats
         )
         # Off unless a run asks for it (ORCH_JOIN_LOG). A unit test must not
         # append to a run's artefact.
         self.join_log = join_log if join_log is not None else joinlog_from_env()
+        if tokens_per_min is None and os.environ.get("ORCH_TENANT_TOKENS_PER_MIN"):
+            tokens_per_min = int(os.environ["ORCH_TENANT_TOKENS_PER_MIN"])
         if tokens_per_min is None:
             # Per-tenant policy, with a default for anyone unlisted.
             self.tokens_per_min = DEFAULT_TOKENS_PER_MIN
@@ -115,6 +145,23 @@ class Gateway:
         METRICS.inc_requests()
         if not req.tokens_measured:
             METRICS.inc_token_estimate_fallback()
+        # Length first. A request that cannot fit the context window will not
+        # fit at any load, so nothing is learned by measuring the fleet for
+        # it, and a queue slot spent on it is a queue slot wasted.
+        #
+        # max_tokens counts: it is a RESERVATION the engine must honour, not
+        # a hint. A 7,000-token prompt asking for 2,000 more does not fit an
+        # 8,192 window even though the prompt alone would.
+        want = int(req.prompt_tokens) + int(req.max_new_tokens)
+        if self.max_model_len and want > self.max_model_len:
+            return self._refused(
+                req,
+                "over_model_len",
+                t0,
+                now,
+                f"{req.prompt_tokens} prompt + {req.max_new_tokens} reserved"
+                f" exceeds the {self.max_model_len} token context window",
+            )
         if self._over_cap(req, now):
             return self._refused(req, "tenant_tokens", t0, now, "tenant tokens/min cap")
 
@@ -325,7 +372,14 @@ class Gateway:
         METRICS.inc_shed(reason, status)
         self._log(req, reason, status, now, retry, estimate)
         METRICS.observe_duration("gateway", time.perf_counter() - t0)
-        body: dict = {"error": {"type": error, "message": message}}
+        # `type` is the OpenAI-shaped category that several reasons share;
+        # `code` is which reason it actually was. Without `code` a client
+        # counting refusals sees one invalid_request_error where the gateway
+        # distinguishes over_model_len, bad_max_tokens and empty_prompt, and
+        # one server_is_overloaded where it distinguishes no_headroom,
+        # p99_spread and timeout_queue. Having reasons and not reporting
+        # them is the same as not having them.
+        body: dict = {"error": {"type": error, "code": reason, "message": message}}
         if estimate is not None:
             body["error"]["estimate_s"] = round(estimate, 4)
         headers: dict[str, str] = {}

@@ -108,7 +108,68 @@ landed, and three of five landed on the same worker. Engine-0's queue made
 requests wait 27.5 ms on average while engine-1's queue never waited at all.
 Whether the escape valve opens under real load is a GPU question.
 
-414 tests pass.
+**Then: were the requests ever different from each other?** They were not.
+Every turn of every run so far sent 277 prompt tokens and reserved 64, so
+the workload Cv2 was exactly 0.000000. The capacity predictions above are
+about 4,500-token agents; the runs testing them sent 341 tokens in total,
+against an 82,662-token pool. Three things could not have been measured:
+the queueing result needs the variance to come from the work, KV never came
+near binding, and a long request cannot take a seat hostage if every request
+is the same size.
+
+The load runner now draws from a weighted mix - `quick` 1,200 + 128 at 55%,
+`standard` 4,500 + 512 at 35%, `deep` 7,000 + 1,024 at 10%, all carrying the
+1,500-token shared prefix - with `--mix uniform` kept so a run can be
+compared against one where only the scheduler varies. Four more defects
+followed from asking for it:
+
+5. **The 75-of-75 pass was an artefact of the toy size.** Against the real
+   mix the same arrivals were refused 59 times out of 75 as
+   `rate_limit_error`. The default per-tenant budget was 20,000 tokens a
+   minute; one swarm is five agents, and at the mix's mean of about 5,000
+   tokens a turn the fifth agent of the first round is already over. The
+   constant immediately above it in the source warns about exactly this bug
+   one level down. The default is 100,000 now, settable per run with
+   ORCH_TENANT_TOKENS_PER_MIN, and `analyse` says plainly when the bucket
+   refused more than the fleet served, because such a run measures the
+   bucket and not the GPU.
+6. **`max_tokens` was a hint after all.** `app/guardrails.py` silently
+   clamped any reservation over 512 down to 512: no refusal, no warning,
+   nothing in the record. The caller got a truncated answer and could not
+   tell, `parse_ok` would fail on a diff cut in half and blame the model, and
+   admission planned with a number nobody had asked for. It refuses now.
+7. **`MAX_MODEL_LEN` was defined and used nowhere.** A request too long for
+   the context window travelled through guard, admit, place and queue and
+   came back as the engine's own 400. The gateway refuses it at the door as
+   `over_model_len`, counting prompt plus reservation, because the
+   reservation is one the engine must honour.
+8. **Refusals did not say which refusal they were.** The body carried only
+   the OpenAI-shaped category, so `over_model_len`, `bad_max_tokens` and
+   `empty_prompt` all read as one `invalid_request_error`. It carries `code`
+   now.
+
+**What the mix changed, at identical arrivals.** Workload Cv2 0.000 to 0.222.
+TTFT p50 0.086s to 0.105s, p99 0.250s to 0.223s - the percentiles moved less
+than the p50 did, which against a stub is what should be expected, because a
+stub's service time barely depends on the token count. On a GPU it will.
+`deep` was refused 5 times out of 5: with a 1,500-token shared prefix and an
+8,192-token window, a 7,000-token file does not fit, and no amount of
+capacity changes that.
+
+**The measured workload Cv2 is 0.22, and it cannot be pushed far past that.**
+With a 1,500-token floor and an 8,192-token window the achievable ratio
+between the largest and smallest request is about 4.8, and a two-point
+distribution at those extremes tops out near 0.75 whatever the weights. So
+burstiness in this system cannot come from request size. It has to come from
+arrivals and from queueing, and a measured TTFT Cv2 above 1 on the GPU would
+be evidence of head-of-line blocking rather than of a heavy-tailed workload.
+
+**A procedure bug, not a product one.** The first mixed run put three phases
+through one gateway process. Token buckets are per minute and per tenant, so
+the later phases spent the earlier ones' budget and read as refusals the load
+had not caused. Each phase gets a fresh gateway now.
+
+418 tests pass.
 
 **Measured spans, two swarms against stubs:**
 

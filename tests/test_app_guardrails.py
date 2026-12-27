@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.guardrails import MAX_NEW_TOKENS, inspect
+from app.guardrails import DEFAULT_NEW_TOKENS, MAX_NEW_TOKENS, inspect
 from app.edge_harness import BEHAVIORS, run_behavior
 from control.gateway.serve import listed_models, prepare_chat, sse_from_completion
 
@@ -14,10 +14,30 @@ def test_unknown_cloud_model_refuses() -> None:
 
 def test_local_vllm_names_pass() -> None:
     for model in ("text", "Qwen/Qwen2.5-3B-Instruct"):
-        g = inspect({"model": model, "messages": [{"role": "user", "content": "GPU?"}], "max_tokens": 9_999})
+        g = inspect({"model": model, "messages": [{"role": "user", "content": "GPU?"}], "max_tokens": 1_024})
         assert g.ok, model
-        assert g.payload["max_tokens"] == MAX_NEW_TOKENS
+        # Unchanged. The guard used to shrink any reservation over 512 to 512
+        # without telling anyone, so the caller got a truncated answer and the
+        # gateway planned with a number the caller had not asked for.
+        assert g.payload["max_tokens"] == 1_024
         assert g.payload["tenant"] == "lab"
+
+
+def test_an_over_ceiling_reservation_is_refused_not_shrunk() -> None:
+    g = inspect({
+        "model": "text",
+        "messages": [{"role": "user", "content": "GPU?"}],
+        "max_tokens": MAX_NEW_TOKENS + 1,
+    })
+    assert not g.ok
+    assert g.status == 400
+    assert g.reason == "max_tokens_too_large"
+
+
+def test_no_reservation_still_gets_a_default() -> None:
+    g = inspect({"model": "text", "messages": [{"role": "user", "content": "GPU?"}]})
+    assert g.ok
+    assert g.payload["max_tokens"] == DEFAULT_NEW_TOKENS
 
 def test_empty_prompt_and_vision_without_image() -> None:
     empty = inspect({"model": "text", "messages": [{"role": "user", "content": "  "}]})

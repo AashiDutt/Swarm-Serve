@@ -22,6 +22,18 @@ QUEUE_FLOOR = 32
 TAIL_SPREAD_RATIO = 3.0
 # Below this many first tokens in the interval the ratio is noise.
 TAIL_SPREAD_MIN_SAMPLES = 5
+# The engine's context window. A request whose prompt plus its max_tokens
+# RESERVATION cannot fit has no chance at any load, so it belongs at the
+# door and not in the queue.
+#
+# This constant was defined and used nowhere, so an over-length request went
+# all the way to vLLM and came back as a 400 from the engine. That costs a
+# queue slot, a placement, and a round trip, and the refusal carries the
+# engine's wording rather than a reason this project can count.
+#
+# It must match the engine's own --max-model-len. ORCH_MAX_MODEL_LEN is how
+# a run keeps the two in step; cluster/pins.toml holds the value the engine
+# was actually launched with.
 MAX_MODEL_LEN = 16384
 # How much later a batch request's effective deadline is treated as being,
 # and so how long it must out-wait a live request to overtake it.
@@ -37,6 +49,9 @@ SHED_HTTP: dict[str, tuple[int, int | None, str]] = {
     "kv_pressure": (503, 5, "server_is_overloaded"),
     "queue_depth": (503, 5, "server_is_overloaded"),
     "no_headroom": (503, 5, "server_is_overloaded"),
+    # The caller's, not the fleet's. Retrying unchanged cannot help, so no
+    # Retry-After is offered.
+    "over_model_len": (400, None, "invalid_request_error"),
     # A straggler is not a capacity problem, so the retry is short: the
     # fleet still has healthy replicas and the router will avoid the slow one.
     "p99_spread": (503, 2, "server_is_overloaded"),

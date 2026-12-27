@@ -62,6 +62,15 @@ class Turn:
     parse_ok: bool | None = None
     needs_human: bool | None = None
     note: str = ""
+    #: Which workload class this turn was drawn from. Without it a mixed run
+    #: cannot be broken down, and a p99 over three classes at once is a
+    #: number about the mix rather than about the system.
+    workload: str = "uniform"
+    #: What was asked for, so the analyser does not have to trust the class
+    #: name: a class whose size is changed later must not silently rewrite
+    #: what an old artefact says was sent.
+    prompt_tokens: int = 0
+    max_tokens: int = 0
 
     @property
     def late_by_s(self) -> float | None:
@@ -86,11 +95,77 @@ class RunResult:
         return out
 
 
+# ---------------------------------------------------------------- workloads
+#
+# Coding agents do not all ask for the same thing. One turn is "rename this
+# variable"; the next pastes a 400-line file and asks for a refactor. The
+# difference is not cosmetic, and three things in this project cannot be
+# measured without it:
+#
+# * **Cv2.** A run of identical requests has a workload Cv2 of exactly zero,
+#   so any spread measured is scheduling noise. The queueing result the
+#   project is built on - that the latency multiplier is (1+Cv2)/2 x
+#   1/(1-rho) - needs the variance to come from the WORK, and it is the rare
+#   long request among many short ones that pushes Cv2 past 1. An even split
+#   of two sizes cannot: it tops out at 1 however wide the gap.
+# * **KV pressure.** 341 tokens against an 82,662-token pool never binds. The
+#   capacity predictions in DESIGN.md are about 4,500-token agents.
+# * **The long-sequence hostage.** One 9,000-token request holding a seat
+#   while short turns queue behind it is a named failure mode, and it cannot
+#   happen if every request is the same size.
+#
+# `prompt_tokens` here EXCLUDES the shared prefix, which every class carries
+# so that prefix reuse still works. `weight` is the share of turns.
+
+SHARED_PREFIX_TOKENS = 1_500          # DESIGN.md Part 1's assumption
+
+WORKLOADS: list[dict] = [
+    # Rename a symbol, answer a question about a file, fix a typo.
+    {"name": "quick", "prompt_tokens": 1_200, "max_tokens": 128, "weight": 0.55},
+    # The DESIGN.md assumption: a few files in context, a real edit.
+    {"name": "standard", "prompt_tokens": 4_500, "max_tokens": 512, "weight": 0.35},
+    # A large file pasted in, or a long tool transcript. With the shared
+    # prefix this is 8,500 tokens in and 1,024 reserved, so at max_model_len
+    # 8192 it does not fit, and finding that out is the point: the gateway
+    # should refuse it as over_model_len.
+    #
+    # 9,000 was the first size tried. It came to 42,000 characters, which
+    # crosses app/guardrails.py's 40,000-character sanity bound first, so the
+    # refusal arrived as prompt_too_long and the context-window check was
+    # never reached. Both refusals are correct, but one of them is a crude
+    # proxy and the other is the constraint that actually exists.
+    {"name": "deep", "prompt_tokens": 7_000, "max_tokens": 1_024, "weight": 0.10},
+]
+
+#: Every turn the same shape. Kept so a run can be compared against one where
+#: the only thing that varies is the scheduler.
+UNIFORM: list[dict] = [
+    {"name": "uniform", "prompt_tokens": 1_200, "max_tokens": 128, "weight": 1.0},
+]
+
+MIXES = {"agent": WORKLOADS, "uniform": UNIFORM}
+
+#: Characters per token, for building a prompt of a given size. The gateway
+#: counts with a real tokenizer when ORCH_TOKENIZER is pinned and with
+#: len//4 otherwise, and 4 is that fallback. A run that pins a tokenizer will
+#: see slightly different counts, which the join log records as measured.
+CHARS_PER_TOKEN = 4
+
+_FILLER = (
+    "def slice_rows(rows, start, end):\n"
+    "    # the repository's own style: explicit, no cleverness\n"
+    "    return rows[start:end]\n"
+)
+
 SHARED_PREFIX = (
     "You are a coding agent working in a Python repository. "
     "Follow the repository's own style. Reply with a unified diff and "
-    "nothing else. "
-) * 8
+    "nothing else.\n\n"
+    "Repository conventions:\n" + _FILLER
+)
+SHARED_PREFIX += "# " + "context " * (
+    max(0, SHARED_PREFIX_TOKENS * CHARS_PER_TOKEN - len(SHARED_PREFIX)) // 8
+)
 
 SUBGOALS = [
     "Fix the off-by-one in the row slicer.",
@@ -101,19 +176,48 @@ SUBGOALS = [
 ]
 
 
-def _payload(swarm: int, agent: int, index: int, request_id: str, *, max_tokens: int) -> dict:
+def _body(target_tokens: int, subgoal: str) -> str:
+    """A user message of roughly `target_tokens`, ending in the sub-goal.
+
+    The sub-goal goes last so that the shared prefix stays a prefix: the
+    engine caches from the front, and a varying middle would break every
+    class's reuse.
+    """
+    want = max(0, target_tokens * CHARS_PER_TOKEN - len(subgoal) - 32)
+    repeats = max(1, want // len(_FILLER))
+    return f"Here is the file:\n\n{_FILLER * repeats}\nTask: {subgoal}"
+
+
+def pick_workload(rng: random.Random, mix: list[dict]) -> dict:
+    return rng.choices(mix, weights=[w["weight"] for w in mix], k=1)[0]
+
+
+def _payload(
+    swarm: int,
+    agent: int,
+    index: int,
+    request_id: str,
+    *,
+    workload: dict,
+    timeout_s: float = 60.0,
+) -> dict:
     return {
         "id": request_id,
         # One tenant per swarm, so the prefix key is namespaced per swarm and
         # one team's cache record cannot be read as evidence about another's.
         "tenant": f"swarm-{swarm}",
         "model": "text",
-        "max_tokens": max_tokens,
-        "timeout_s": 30,
+        "max_tokens": workload["max_tokens"],
+        "timeout_s": timeout_s,
         "stream": True,
         "messages": [
             {"role": "system", "content": SHARED_PREFIX},
-            {"role": "user", "content": SUBGOALS[index % len(SUBGOALS)]},
+            {
+                "role": "user",
+                "content": _body(
+                    workload["prompt_tokens"], SUBGOALS[index % len(SUBGOALS)]
+                ),
+            },
         ],
     }
 
@@ -162,7 +266,13 @@ def _send(url: str, turn: Turn, payload: dict, headers: dict[str, str], expect: 
         turn.status = exc.code
         body = exc.read().decode("utf-8", "replace")
         try:
-            turn.reason = (json.loads(body).get("error") or {}).get("type")
+            err = json.loads(body).get("error") or {}
+            # `code` is the gateway's own reason (over_model_len,
+            # timeout_queue, p99_spread); `type` is the OpenAI-shaped
+            # category several reasons share. Recording only the type made
+            # five different refusals read as one invalid_request_error,
+            # which is the opposite of the point of having reasons.
+            turn.reason = err.get("code") or err.get("type")
         except json.JSONDecodeError:
             turn.reason = "http_error"
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -206,17 +316,30 @@ def run(
     turns: int = 4,
     mode: str = "closed",
     rate_per_agent: float = 0.5,
-    max_tokens: int = 128,
+    max_tokens: int | None = None,
     expect: str = PATCH,
     seed: int = 7,
+    mix: str = "agent",
 ) -> RunResult:
-    """Drive `swarms` teams of AGENTS_PER_SWARM agents, `turns` turns each."""
+    """Drive `swarms` teams of AGENTS_PER_SWARM agents, `turns` turns each.
+
+    `mix` names a workload mix from MIXES. `max_tokens`, when given,
+    overrides every class's reservation, which makes a mixed run uniform in
+    output length and is almost never what is wanted; it is kept so an older
+    command line still means what it did.
+    """
+    classes = MIXES.get(mix)
+    if classes is None:
+        raise ValueError(f"unknown mix {mix!r}; try one of {sorted(MIXES)}")
     result = RunResult(swarms=swarms, mode=mode)
     lock = threading.Lock()
-    rng = random.Random(seed)
     t0 = time.monotonic()
 
     def agent_loop(swarm: int, agent: int) -> None:
+        # One generator per agent, seeded from its identity. A single shared
+        # Random would make the mix depend on thread interleaving, so the
+        # same command would not draw the same run twice.
+        rng = random.Random((seed, swarm, agent).__hash__())
         for index in range(turns):
             if mode == "open":
                 # A timetable fixed before the run. It does not slip when the
@@ -228,6 +351,9 @@ def run(
             else:
                 due = None
             request_id = f"s{swarm}-a{agent}-t{index}"
+            workload = dict(pick_workload(rng, classes))
+            if max_tokens is not None:
+                workload["max_tokens"] = max_tokens
             turn = Turn(
                 swarm=swarm,
                 agent=agent,
@@ -235,8 +361,12 @@ def run(
                 request_id=request_id,
                 due_s=due,
                 sent_s=time.monotonic() - t0,
+                workload=workload["name"],
+                prompt_tokens=workload["prompt_tokens"] + SHARED_PREFIX_TOKENS,
+                max_tokens=workload["max_tokens"],
             )
-            _send(url, turn, _payload(swarm, agent, index, request_id, max_tokens=max_tokens),
+            _send(url, turn,
+                  _payload(swarm, agent, index, request_id, workload=workload),
                   _headers(swarm, agent), expect)
             with lock:
                 result.turns.append(turn)
@@ -250,7 +380,6 @@ def run(
         t.start()
     for t in threads:
         t.join()
-    del rng
     return result
 
 
@@ -262,7 +391,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=("closed", "open"), default="closed")
     parser.add_argument("--rate-per-agent", type=float, default=0.5,
                         help="turns per second per agent, open mode only")
-    parser.add_argument("--max-tokens", type=int, default=128)
+    parser.add_argument(
+        "--mix",
+        choices=sorted(MIXES),
+        default="agent",
+        help="workload mix: 'agent' draws quick/standard/deep by weight,"
+             " 'uniform' sends the same shape every turn (workload Cv2 = 0,"
+             " so any spread measured is the scheduler's, not the work's)",
+    )
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=None,
+        help="override every class's reservation. Makes a mixed run uniform"
+             " in output length; normally leave it alone and let the mix"
+             " decide.",
+    )
     parser.add_argument("--expect", choices=(PATCH, TEXT), default=PATCH)
     parser.add_argument("--out", default="results/load.jsonl")
     args = parser.parse_args(argv)
@@ -274,6 +418,7 @@ def main(argv: list[str] | None = None) -> int:
         mode=args.mode,
         rate_per_agent=args.rate_per_agent,
         max_tokens=args.max_tokens,
+        mix=args.mix,
         expect=args.expect,
     )
     out = Path(args.out)
