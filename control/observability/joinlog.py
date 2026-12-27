@@ -99,6 +99,38 @@ class JoinLog:
             self._write(event)
 
 
+    def record_outcome(
+        self,
+        *,
+        request_id: str | None,
+        agent_id: str | None,
+        parse_ok: bool,
+        needs_human: bool,
+        task_id: str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """Record what the APPLICATION made of a reply.
+
+        The gateway cannot know this. It sees a 200 and a token count; only
+        the caller knows whether the answer had the shape it asked for and
+        whether the agent gave up. The line joins to the request line on
+        `request_id` and to the agent trace on `agent_id`, so a run can be
+        read as "served, and usable" rather than only "served".
+        """
+        with self._lock:
+            self._write(
+                {
+                    "kind": "outcome",
+                    "request_id": request_id,
+                    "agent_id": agent_id,
+                    "task_id": task_id,
+                    "parse_ok": bool(parse_ok),
+                    "needs_human": bool(needs_human),
+                    "reason": reason,
+                }
+            )
+
+
 def from_env() -> JoinLog | None:
     """Build a join log when `ORCH_JOIN_LOG` names one. Otherwise None.
 

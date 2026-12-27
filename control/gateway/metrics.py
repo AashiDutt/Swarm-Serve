@@ -180,6 +180,12 @@ class Metrics:
         # we believed was cached. Each one is a hit the router would have
         # scored on data the engine had already evicted.
         self.prefix_ghost_total = 0
+        # The two booleans nobody logs. A 200 with prose where a patch was
+        # asked for is a served request and a failed turn, and every other
+        # series on this page counts it as a success.
+        self.answers_total = 0
+        self.parse_ok_total = 0
+        self.needs_human_total = 0
         # How often a gate fired on the len//4 character heuristic rather
         # than a token count the caller measured. Every admission decision
         # rests on this number, so its provenance has to be visible.
@@ -252,6 +258,13 @@ class Metrics:
 
     def inc_prefix_ghost(self, n: int = 1) -> None:
         self.prefix_ghost_total += int(n)
+
+    def inc_answer(self, *, parse_ok: bool, needs_human: bool) -> None:
+        self.answers_total += 1
+        if parse_ok:
+            self.parse_ok_total += 1
+        if needs_human:
+            self.needs_human_total += 1
 
     def observe_duration(self, stage: str, seconds: float) -> None:
         if stage not in self.latency:
@@ -382,6 +395,19 @@ class Metrics:
             " router would have scored on data the engine had already evicted",
             "# TYPE orch_prefix_ghost_total counter",
             f"orch_prefix_ghost_total {self.prefix_ghost_total}",
+            "# HELP orch_answers_total Agent replies the application judged."
+            " The denominator for the two series below",
+            "# TYPE orch_answers_total counter",
+            f"orch_answers_total {self.answers_total}",
+            "# HELP orch_parse_ok_total Replies that had the shape the caller"
+            " asked for. A 200 carrying prose where a patch was wanted counts"
+            " here as a failure and everywhere else as a success",
+            "# TYPE orch_parse_ok_total counter",
+            f"orch_parse_ok_total {self.parse_ok_total}",
+            "# HELP orch_needs_human_total Replies where the agent gave up,"
+            " asked a question or refused. Well-formed prose, and a failed turn",
+            "# TYPE orch_needs_human_total counter",
+            f"orch_needs_human_total {self.needs_human_total}",
             "# HELP orch_token_estimate_fallback_total Gate decisions made on the"
             " len//4 character heuristic because the caller sent no token count",
             "# TYPE orch_token_estimate_fallback_total counter",

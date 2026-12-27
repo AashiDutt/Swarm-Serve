@@ -217,13 +217,53 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
+    def _json(self, status: int, body: dict) -> None:
+        raw = json.dumps(body).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _do_outcome(self, payload: dict) -> None:
+        """What the APPLICATION made of a reply.
+
+        The gateway sees a 200 and a token count. Only the caller knows
+        whether the answer had the shape it asked for, and whether the agent
+        gave up. Without this endpoint the two booleans would live in the
+        application's own log and never reach the dashboard that claims to
+        show whether the system is working.
+        """
+        parse_ok = bool(payload.get("parse_ok"))
+        needs_human = bool(payload.get("needs_human"))
+        METRICS.inc_answer(parse_ok=parse_ok, needs_human=needs_human)
+        identity = identity_from_headers(self.headers)
+        agent_id = payload.get("agent_id") or (
+            identity.agent if identity is not None else None
+        )
+        log = getattr(self.gateway, "join_log", None)
+        if log is not None:
+            log.record_outcome(
+                request_id=payload.get("request_id"),
+                agent_id=agent_id,
+                parse_ok=parse_ok,
+                needs_human=needs_human,
+                task_id=payload.get("task_id"),
+                reason=payload.get("reason"),
+            )
+        self._json(200, {"object": "orch.outcome", "recorded": True})
+
     def do_POST(self) -> None:
-        if self.path.split("?", 1)[0] != "/v1/chat/completions":
+        path = self.path.split("?", 1)[0]
+        if path not in ("/v1/chat/completions", "/v1/outcome"):
             self.send_error(404)
             return
         n = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(n)
         payload = json.loads(raw or b"{}")
+        if path == "/v1/outcome":
+            self._do_outcome(payload)
+            return
         t0 = time.perf_counter()
         refused = dict(payload)
         status, payload = prepare_chat(payload)
