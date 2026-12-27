@@ -174,7 +174,13 @@ the instance's own page, and also comes back from:
 Check the arithmetic before trusting the guard with the cap. This bills
 nothing and starts nothing:
 
-    bash cluster/scripts/budget_guard.sh --once --dry-run --rate 1.09 --cap 30
+    bash cluster/scripts/budget_guard.sh --once --dry-run \
+      --rate 1.09 --cap 30 --started-at "$(date +%s)"
+
+`--started-at` is not optional either: without it the guard refuses rather
+than assume when the meter started, because a guard that guesses what has
+been spent is worse than none. For the real run, pass the second the
+instance began billing, not the second you started the guard.
 
 Keeping them in `.env` instead of exporting them by hand means
 `sync_to_lambda.sh` will not carry them to the box, since it excludes
