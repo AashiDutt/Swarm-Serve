@@ -117,6 +117,11 @@ class Gateway:
                 reason = "deadline_unmeetable"
             if reason:
                 return self._refused(req, reason, t0, now, reason, estimate)
+        # Everything above this line is admission: the tenant cap, the fleet
+        # publish, should_shed and the deadline check. Below it the request is
+        # going to be served, so the clock changes meaning.
+        admit_s = time.perf_counter() - t0
+
         queued = self._queue_gate(req, now)
         if queued:
             return self._refused(req, queued, t0, now, queued, estimate)
@@ -129,6 +134,10 @@ class Gateway:
             self.refresh_metrics()
             METRICS.observe_duration("gateway", time.perf_counter() - t0)
             return result.to_response()
+        # The queue gate and the placement decision. This is the wait the
+        # gateway imposes before the engine has seen anything at all.
+        queue_s = max(0.0, (time.perf_counter() - t0) - admit_s)
+
         try:
             hop, completion = enqueue(result, req)
         except SliceOOM:
@@ -158,6 +167,7 @@ class Gateway:
             if bus is not None and hasattr(bus, "evict"):
                 bus.evict(hop.get("src") or result.prefill.id, req.prefix_hash)
                 bus.evict(hop.get("dst") or result.decode.id, req.prefix_hash)
+        self._observe_ttft(req, completion, admit_s, queue_s)
         METRICS.inc_completed()
         METRICS.inc_place(req.capability or "text")
         self.refresh_metrics()
@@ -172,6 +182,33 @@ class Gateway:
             if completion.get("id"):
                 body["completion_id"] = completion["id"]
         return Response(status=200, handoff=result, body=body)
+
+    @staticmethod
+    def _observe_ttft(
+        req: Request,
+        completion: dict | None,
+        admit_s: float,
+        queue_s: float,
+    ) -> None:
+        """Record our own TTFT, split three ways.
+
+        `admit` and `queue` are always recorded, because the gateway always
+        spends them. `engine` is recorded only when a first token actually
+        arrived: a FakeWorker produces none, and a zero there would read as a
+        fast engine rather than as no measurement.
+
+        `total` is only meaningful with all three, so it follows `engine`.
+        """
+        METRICS.observe_ttft("admit", admit_s)
+        METRICS.observe_ttft("queue", queue_s)
+        engine_s = req.engine_ttft_s
+        if engine_s is None and isinstance(completion, dict):
+            engine_s = completion.get("ttft_s")
+        if engine_s is None:
+            return
+        engine_s = float(engine_s)
+        METRICS.observe_ttft("engine", engine_s)
+        METRICS.observe_ttft("total", admit_s + queue_s + engine_s)
 
     def _over_cap(self, req: Request, now: float) -> bool:
         cost = int(req.prompt_tokens) + int(req.max_new_tokens)

@@ -76,6 +76,83 @@ def sse_from_completion(body: dict, *, model: str = "text") -> bytes:
     }
     return f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode("utf-8")
 
+class SSEStream:
+    """Writes OpenAI stream chunks to the socket as the engine produces them.
+
+    The headers are sent on the FIRST token, not before. Until a token
+    arrives the gateway may still refuse the request with a 429 or a 503, and
+    a status line already on the wire cannot be taken back.
+
+    `started` says whether that happened. False means nothing was streamed and
+    the caller should answer in the ordinary way.
+    """
+
+    def __init__(self, handler: BaseHTTPRequestHandler, *, model: str) -> None:
+        self.handler = handler
+        self.model = model
+        self.started = False
+        self.id = "orch"
+
+    def send(self, piece: str) -> None:
+        if not self.started:
+            self._open()
+        self._chunk({"delta": {"content": piece}})
+
+    def _open(self) -> None:
+        h = self.handler
+        h.send_response(200)
+        h.send_header("Content-Type", "text/event-stream")
+        h.send_header("Cache-Control", "no-cache")
+        # No Content-Length: the length is unknown while the answer is still
+        # being generated, which is the whole point.
+        h.send_header("Connection", "close")
+        h.end_headers()
+        self.started = True
+        self._chunk({"delta": {"role": "assistant"}})
+
+    def _chunk(self, choice: dict) -> None:
+        payload = {
+            "id": self.id,
+            "object": "chat.completion.chunk",
+            "model": self.model,
+            "choices": [dict({"index": 0}, **choice)],
+        }
+        self._write(f"data: {json.dumps(payload)}\n\n".encode("utf-8"))
+
+    def _write(self, raw: bytes) -> None:
+        try:
+            self.handler.wfile.write(raw)
+            self.handler.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            # The caller hung up. Stop writing; the generation is cancelled
+            # separately by whoever owns the request.
+            self.started = True
+
+    def finish(self, body: dict) -> None:
+        """Close the stream after the generation returns."""
+        if not self.started:
+            return
+        choices = body.get("choices") or []
+        finish_reason = "stop"
+        tool_calls = None
+        if choices and isinstance(choices[0], dict):
+            finish_reason = choices[0].get("finish_reason") or "stop"
+            msg = choices[0].get("message")
+            if isinstance(msg, dict) and msg.get("tool_calls"):
+                tool_calls = msg["tool_calls"]
+        last: dict = {"delta": {}, "finish_reason": finish_reason}
+        if tool_calls:
+            last["delta"] = {"tool_calls": tool_calls}
+        self._chunk(last)
+        if body.get("usage"):
+            self._write(
+                f"data: {json.dumps({'id': self.id, 'object': 'chat.completion.chunk', 'model': self.model, 'choices': [], 'usage': body['usage']})}\n\n".encode(
+                    "utf-8"
+                )
+            )
+        self._write(b"data: [DONE]\n\n")
+
+
 def listed_models() -> dict:
     ids: list[str] = []
     for env in ("TEXT_MODEL", "VISION_MODEL", "LOCAL_MODEL"):
@@ -180,8 +257,20 @@ class Handler(BaseHTTPRequestHandler):
         # not in the body, because TinyHarness sends them as headers.
         req = request_from_openai(payload, self.headers)
         req.capability = infer_capability(payload) if not req.capability else req.capability
+        stream: SSEStream | None = None
+        if payload.get("stream"):
+            stream = SSEStream(self, model=str(payload.get("model") or "text"))
+            req.on_token = stream.send
         resp = self.overflow.send(req)
+        if stream is not None and stream.started:
+            # Headers and at least one token are already on the wire. The
+            # status can no longer change, so close the stream and stop.
+            stream.finish(resp.body)
+            return
         if payload.get("stream") and resp.status == 200:
+            # Streaming was asked for but no token came through: a fake
+            # worker, or an overflow answer that arrived whole. Send the
+            # completion as a single chunk rather than pretending to stream.
             body = sse_from_completion(resp.body, model=str(payload.get("model") or "text"))
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")

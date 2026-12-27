@@ -274,7 +274,14 @@ class VLLMWorker:
             return None
         return self._generate(req)
 
-    def _chat_payload(self, req: Request, messages: list, max_tokens: int) -> dict[str, Any]:
+    def _chat_payload(
+        self,
+        req: Request,
+        messages: list,
+        max_tokens: int,
+        *,
+        include_tool_choice: bool = True,
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -284,6 +291,17 @@ class VLLMWorker:
             # engine disagree about what matters.
             "priority": int(req.priority),
         }
+        # A coding agent's tools are part of its prompt. The chat template
+        # renders them ahead of the messages, so they belong in the warm as
+        # well as the generation: a warm without them caches a DIFFERENT
+        # prefix, and the hit the router counted on never happens.
+        if req.tools:
+            payload["tools"] = req.tools
+        # tool_choice is a decoding constraint, not prompt text. It is left
+        # out of the warm, where max_tokens is 1 and a forced call would
+        # either error or waste the slot.
+        if include_tool_choice and req.tool_choice is not None:
+            payload["tool_choice"] = req.tool_choice
         # Sampling the caller pinned has to reach the engine, or the run is
         # not pinned at all.
         if req.sampling:
@@ -293,7 +311,9 @@ class VLLMWorker:
     def _warm_prefix(self, req: Request) -> int:
         """Populate this engine's prefix cache. Output is discarded."""
         msgs = prefix_messages(req)
-        payload = self._chat_payload(req, msgs, max_tokens=1)
+        payload = self._chat_payload(
+            req, msgs, max_tokens=1, include_tool_choice=False
+        )
         payload["temperature"] = 0
         try:
             self._post("/v1/chat/completions", payload, timeout_s=float(req.timeout_s))
@@ -318,6 +338,7 @@ class VLLMWorker:
         parts: list[str] = []
         finish: str | None = None
         usage: dict | None = None
+        tool_calls: list = []
         model = self.model
         completion_id = ""
 
@@ -359,20 +380,37 @@ class VLLMWorker:
                 for choice in chunk.get("choices") or []:
                     if not isinstance(choice, dict):
                         continue
-                    piece = (choice.get("delta") or {}).get("content")
+                    delta = choice.get("delta") or {}
+                    piece = delta.get("content")
+                    if delta.get("tool_calls"):
+                        tool_calls.extend(delta["tool_calls"])
                     if piece:
                         if ttft_s is None:
                             ttft_s = time.monotonic() - started
+                            req.engine_ttft_s = ttft_s
                         parts.append(piece)
+                        # Hand the delta on at once, so the HTTP layer can put
+                        # it on the wire. Buffering the whole answer and then
+                        # replaying it as a stream makes the caller's measured
+                        # TTFT equal to the full generation time.
+                        if req.on_token is not None:
+                            try:
+                                req.on_token(piece)
+                            except Exception:
+                                # A broken client socket must not fail the
+                                # generation or the metrics around it.
+                                req.on_token = None
                     if choice.get("finish_reason"):
                         finish = choice["finish_reason"]
 
+        message: dict[str, Any] = {"role": "assistant", "content": "".join(parts)}
+        if tool_calls:
+            message["tool_calls"] = tool_calls
         out: dict[str, Any] = {
             "id": completion_id,
             "model": model,
             "choices": [
-                {"index": 0, "message": {"role": "assistant", "content": "".join(parts)},
-                 "finish_reason": finish}
+                {"index": 0, "message": message, "finish_reason": finish}
             ],
             "ttft_s": ttft_s,
             "total_s": time.monotonic() - started,

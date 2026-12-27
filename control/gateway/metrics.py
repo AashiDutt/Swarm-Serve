@@ -38,6 +38,39 @@ LATENCY_BUCKETS = (
 
 STAGES = ("gateway", "pick", "local", "overflow", "e2e")
 
+# Our own TTFT, split into the three spans the gateway can be held to.
+#
+# `vllm:time_to_first_token_seconds` starts when the ENGINE accepts the
+# request. Everything this project does - guard, admit, place, queue - has
+# already happened by then, so the engine's own histogram cannot show whether
+# admission control helped or hurt. These four series can.
+#
+#   admit   t0 -> the shed decisions are made
+#   queue   that point -> the request is handed to a worker
+#   engine  the worker's first token, as the stream reports it
+#   total   the three added together, which is what a user waits
+TTFT_STAGES = ("admit", "queue", "engine", "total")
+
+# TTFT lives in the tens of milliseconds for admit and queue, and in the
+# hundreds for the engine. LATENCY_BUCKETS starts at 5 ms, which puts every
+# admit decision in one bucket and makes a p99 of them meaningless.
+TTFT_BUCKETS = (
+    0.0005,
+    0.001,
+    0.0025,
+    0.005,
+    0.01,
+    0.025,
+    0.05,
+    0.1,
+    0.25,
+    0.5,
+    1.0,
+    2.5,
+    5.0,
+    10.0,
+)
+
 LEASE_STATES = ("reserved", "admitted", "in_flight", "released", "expired")
 
 
@@ -153,6 +186,13 @@ class Metrics:
         self.requests_unattributed_total = 0
         self.place_total: dict[str, int] = defaultdict(int)
         self.latency: dict[str, Histogram] = {stage: Histogram() for stage in STAGES}
+        self.ttft: dict[str, Histogram] = {
+            stage: Histogram(TTFT_BUCKETS) for stage in TTFT_STAGES
+        }
+        # Raw total-TTFT samples, kept so that the notebook can compute a
+        # squared coefficient of variation. A histogram cannot give Cv2 back:
+        # the bucket edges have already thrown the spread away.
+        self.ttft_samples: list[float] = []
         self.replicas: dict[str, list[Snapshot]] = {"prefill": [], "decode": []}
 
     def inc_requests(self) -> None:
@@ -207,6 +247,35 @@ class Metrics:
         if stage not in self.latency:
             self.latency[stage] = Histogram()
         self.latency[stage].observe(seconds)
+
+    def observe_ttft(self, stage: str, seconds: float) -> None:
+        if stage not in self.ttft:
+            self.ttft[stage] = Histogram(TTFT_BUCKETS)
+        self.ttft[stage].observe(seconds)
+        if stage == "total":
+            # Bounded: a long run must not grow this without limit.
+            if len(self.ttft_samples) < 50_000:
+                self.ttft_samples.append(max(0.0, float(seconds)))
+
+    def ttft_cv2(self) -> float:
+        """Squared coefficient of variation of total TTFT.
+
+        Cv2 = variance / mean^2. The queueing deck's point is that the latency
+        multiplier at utilisation rho is not 1/(1-rho) but (1+Cv2)/2 x
+        1/(1-rho). At Cv2 = 1 (Poisson) the two agree; above it they do not,
+        which is why a cluster at 80% can be 14x rather than 5x.
+
+        Returns 0.0 with fewer than two samples, because one sample has no
+        spread and reporting a number for it would be a fabrication.
+        """
+        n = len(self.ttft_samples)
+        if n < 2:
+            return 0.0
+        mean = sum(self.ttft_samples) / n
+        if mean <= 0:
+            return 0.0
+        var = sum((x - mean) ** 2 for x in self.ttft_samples) / (n - 1)
+        return var / (mean * mean)
 
     def observe_replicas(self, pool: str, workers: Iterable[object]) -> None:
         snaps: list[Snapshot] = []
@@ -310,6 +379,25 @@ class Metrics:
             )
             first = False
         lines += [
+            "# HELP orch_ttft_seconds Our own time to first token, split by the"
+            " span that produced it. The engine's own histogram starts after"
+            " admit, place and queue, so it cannot show their cost",
+        ]
+        first = True
+        for stage in TTFT_STAGES:
+            hist = self.ttft.get(stage) or Histogram(TTFT_BUCKETS)
+            lines += hist.render(
+                "orch_ttft_seconds",
+                f'stage="{stage}"',
+                include_type=first,
+            )
+            first = False
+        lines += [
+            "# HELP orch_ttft_cv2 Squared coefficient of variation of total"
+            " TTFT. Above 1 the queue is burstier than Poisson, and the"
+            " latency multiplier at a given utilisation is worse than 1/(1-p)",
+            "# TYPE orch_ttft_cv2 gauge",
+            f"orch_ttft_cv2 {self.ttft_cv2()}",
             "# TYPE orch_replica_healthy gauge",
             "# TYPE orch_replica_saturating gauge",
             "# TYPE orch_replica_kv_free_ratio gauge",

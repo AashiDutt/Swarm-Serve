@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
+from typing import Any, Callable
 from control.gateway.identity import Identity, from_headers as identity_from_headers
 from control.gateway.tokens import prompt_tokens as count_prompt_tokens
 from typing import Protocol
@@ -59,6 +60,25 @@ class Request:
     # canonical ordering. None means "everything but the final message", which
     # is the right default when the last message is the unique sub-goal.
     prefix_len: int | None = None
+
+    # The caller's tool definitions and tool choice. A coding agent sends these
+    # on every turn, and they are part of the prompt the engine must see. The
+    # gateway used to drop them silently, which meant the agent asked for tools
+    # and got prose, and the tokens charged against the tenant were not the
+    # tokens the engine processed.
+    tools: list | None = None
+    tool_choice: Any = None
+
+    # Called with each content delta as the engine emits it, so that the HTTP
+    # layer can stream. None for every caller that does not stream. Excluded
+    # from compare and repr: it is plumbing, not request data.
+    on_token: Callable[[str], None] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    # Set by the engine path once the first token arrives, in seconds. None
+    # means no token was produced, which is not the same as zero.
+    engine_ttft_s: float | None = field(default=None, repr=False, compare=False)
 
 def request_messages(req: Request) -> list:
     if req.messages:
@@ -139,6 +159,8 @@ def request_from_openai(payload: dict, headers: object | None = None) -> Request
         evict_after=bool(payload.get("kv_hop") and payload.get("kv_evict")),
         sampling=_sampling_from(payload),
         prefix_len=int(prefix_len) if prefix_len is not None else None,
+        tools=payload.get("tools") if isinstance(payload.get("tools"), list) else None,
+        tool_choice=payload.get("tool_choice"),
         tokens_measured=_counted[1],
         identity=identity_from_headers(headers),
     )
