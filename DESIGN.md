@@ -68,6 +68,44 @@ there.
 Seats stay at 32 in every profile. They used to shrink with the pool, which
 changed two things at once.
 
+## Part 2. What is built, and what it cost on a laptop
+
+Steps 2 to 7 of the build order are done. Everything below ran against two
+`cluster/scripts/fake_vllm.py` stubs, with no card in the machine.
+
+**The gate: 25 agents, five swarms, open arrivals.** 75 turns, 75 served, 0
+refused, 0 failed, every reply judged and usable. Nothing was lost on any
+path. 414 tests pass.
+
+**Measured spans, two swarms against stubs:**
+
+| span | mean | shape |
+|---|---|---|
+| admit | 0.55 ms | 34 of 40 under 0.5 ms |
+| queue | 22.05 ms | dominates under load |
+| engine | 3.54 ms | the stub, not a model |
+
+The admit tail is real and belongs to a real request: once per scrape
+interval per worker, the first request through pays a synchronous `/metrics`
+round trip inside its own admit span. The split is what makes that visible.
+vLLM's own TTFT histogram starts after all three spans and can see none of
+it.
+
+**Cv² against the stub came out at 0.3 to 1.3,** so the Kingman multiplier
+read *better* than Poisson. That is the stub, not a finding: its service
+time is nearly constant, and constant service is the one case where
+queueing theory is kind. A real model with variable output lengths is the
+only thing that can produce the burstiness the project is about. **No claim
+about Cv² is made until the GPU run.**
+
+**What the dry run cannot show:**
+
+- Nothing about answer quality. The stub returns a fixed patch.
+- Nothing about contention. Two stubs are two processes; two vLLM workers
+  share SMs on one card, and nothing here separates them.
+- Nothing about KV pressure. The stub models the pool arithmetically and
+  never actually runs out.
+
 ## Rules set before the run
 
 - **Overloaded means both**, with controls off, over a steady 5 minutes: live-user p95 `orch_ttft_seconds` is at least 2x its 5-agent value, **and** vLLM reports waiting requests in at least half the scrapes. If 25 agents fail this, add 2 swarms at a time up to 45, and report the count used.
@@ -78,6 +116,19 @@ changed two things at once.
 
 - **Optimizer: cut.** The final doesn't ask for it, and GPU hours go to required proof. The project is no longer "a recurrently self-improving agent harness". It is **a control plane that lets many coding-agent swarms share one small GPU**. Adaptive swarm size stays, because that reacts to load and doesn't tune itself.
 - **Retry storms: not handled.** Clients back off, but the gateway doesn't remove duplicate requests.
-- **Gray failure: not handled.** We detect dead or silent workers, not slow ones.
+- **Gray failure: partly handled, as of the control-plane build.** A slow
+  worker is now detected. `signals.tail_spread` compares the slowest
+  replica's mean TTFT over one scrape interval against the median of the
+  others, and admission refuses with `p99_spread` above a ratio of 3.0. The
+  interval matters: vLLM exports TTFT as a running sum and count, so a
+  lifetime mean would lag by the whole run and a worker that went bad a
+  minute ago would still read as healthy. The baseline excludes the slowest
+  replica, because against a whole-fleet median two replicas can never
+  exceed a ratio of 2.0 and two workers is this project's own shape.
+
+  What is still NOT handled: a worker that is slow in a way that produces no
+  first tokens at all reports no interval and is invisible to this. The
+  3.0 threshold is a decision, not a measurement, and the GPU run is where
+  it gets checked against real contention between two co-located workers.
 - **Two workers, one GPU.** We read "at least two workers" as two separate
   vLLM processes, each with its own KV pool, queue and `/metrics`.

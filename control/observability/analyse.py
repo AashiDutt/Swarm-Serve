@@ -78,6 +78,7 @@ class Report:
     needs_human: int
     #: How far behind its own timetable the runner fell. Non-zero means the
     #: load generator itself queued, so the measured latency is optimistic.
+    #: None in a closed-loop run, which has no timetable to fall behind.
     late_p99_s: float | None
 
     def to_dict(self) -> dict:
@@ -114,7 +115,7 @@ class Report:
             ]
         else:
             out.append("judged         none; no reply was checked")
-        if self.late_p99_s:
+        if self.late_p99_s is not None and self.late_p99_s > 0.0005:
             out.append(
                 f"runner late    {_s(self.late_p99_s)} at p99 -"
                 " the load generator fell behind its own timetable, so these"

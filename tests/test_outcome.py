@@ -173,6 +173,17 @@ def test_the_report_warns_when_the_runner_itself_fell_behind():
     assert any("optimistic" in line for line in out.lines())
 
 
+def test_a_closed_loop_run_is_not_reported_as_late():
+    """Closed mode has no timetable, so it can never fall behind one.
+
+    Reporting a near-zero lateness there would put a coordinated-omission
+    warning on a run where the idea does not apply.
+    """
+    out = report([_turn(late_by_s=None), _turn(late_by_s=None)])
+    assert out.late_p99_s is None
+    assert not any("optimistic" in line for line in out.lines())
+
+
 def test_the_report_says_n_a_rather_than_zero():
     out = report([_turn(status=503, ttft_s=None, total_s=None, parse_ok=None)])
     assert out.ttft_p99 is None

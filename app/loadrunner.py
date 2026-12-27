@@ -49,7 +49,11 @@ class Turn:
     #: When it was meant to be sent, and when it actually was. The gap is
     #: coordinated omission: a runner that cannot keep up stops measuring
     #: the queue it is causing.
-    due_s: float
+    #: When the turn was DUE, under a timetable fixed before the run. None in
+    #: closed mode, which has no timetable: its next turn is due whenever the
+    #: last one came back, so "late" there would always read as zero and would
+    #: say nothing about whether the runner kept up.
+    due_s: float | None
     sent_s: float
     status: int = 0
     reason: str | None = None
@@ -60,7 +64,9 @@ class Turn:
     note: str = ""
 
     @property
-    def late_by_s(self) -> float:
+    def late_by_s(self) -> float | None:
+        if self.due_s is None:
+            return None
         return max(0.0, self.sent_s - self.due_s)
 
 
@@ -74,7 +80,8 @@ class RunResult:
         out = []
         for turn in self.turns:
             row = asdict(turn)
-            row["late_by_s"] = round(turn.late_by_s, 6)
+            late = turn.late_by_s
+            row["late_by_s"] = None if late is None else round(late, 6)
             out.append(row)
         return out
 
@@ -219,7 +226,7 @@ def run(
                 if wait > 0:
                     time.sleep(wait)
             else:
-                due = time.monotonic() - t0
+                due = None
             request_id = f"s{swarm}-a{agent}-t{index}"
             turn = Turn(
                 swarm=swarm,
