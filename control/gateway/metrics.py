@@ -198,6 +198,9 @@ class Metrics:
         # the bucket edges have already thrown the spread away.
         self.ttft_samples: list[float] = []
         self.replicas: dict[str, list[Snapshot]] = {"prefill": [], "decode": []}
+        # Our queues, one row per worker: (depth, held, admitted, expired,
+        # wait_seconds). Read from the gateway's QueueSet at scrape time.
+        self.queues: dict[str, tuple[int, int, int, int, float]] = {}
 
     def inc_requests(self) -> None:
         self.requests_total += 1
@@ -298,6 +301,18 @@ class Metrics:
         frees = [float(s.kv_free_ratio) for s in snaps if s.kv_free_ratio is not None]
         if frees:
             self.set_kv_free(min(frees))
+
+    def observe_queues(self, queue_set: object) -> None:
+        rows: dict[str, tuple[int, int, int, int, float]] = {}
+        for queue in getattr(queue_set, "items", lambda: [])():
+            rows[queue.worker_id] = (
+                queue.depth,
+                queue.held,
+                queue.admitted_total,
+                queue.expired_total,
+                queue.wait_seconds_total,
+            )
+        self.queues = rows
 
     def refresh_from_router(self, router: object) -> None:
         prefill = getattr(router, "prefill", ())
@@ -440,6 +455,26 @@ class Metrics:
                     lines.append(f'orch_replica_active_requests{{{labels}}} {snap.active_requests}')
         if not any_replica:
             lines.append('orch_replica_healthy{pool="prefill",pod="none"} 0')
+        lines += [
+            "# HELP orch_gateway_queue_depth Requests waiting in OUR queue for"
+            " a seat on this worker. vllm:num_requests_waiting counts the"
+            " engine's own waiting set, which is a different queue",
+            "# TYPE orch_gateway_queue_depth gauge",
+            "# TYPE orch_gateway_queue_seats_held gauge",
+            "# TYPE orch_gateway_queue_admitted_total counter",
+            "# TYPE orch_gateway_queue_expired_total counter",
+            "# TYPE orch_gateway_queue_wait_seconds_total counter",
+        ]
+        if not self.queues:
+            lines.append('orch_gateway_queue_depth{pod=""} 0')
+        for pod, (depth, held, admitted, expired, waited) in sorted(self.queues.items()):
+            lines.append(f'orch_gateway_queue_depth{{pod="{pod}"}} {depth}')
+            lines.append(f'orch_gateway_queue_seats_held{{pod="{pod}"}} {held}')
+            lines.append(f'orch_gateway_queue_admitted_total{{pod="{pod}"}} {admitted}')
+            lines.append(f'orch_gateway_queue_expired_total{{pod="{pod}"}} {expired}')
+            lines.append(
+                f'orch_gateway_queue_wait_seconds_total{{pod="{pod}"}} {waited}'
+            )
         lines += lease_lines()
         return "\n".join(lines) + "\n"
 

@@ -23,6 +23,10 @@ TAIL_SPREAD_RATIO = 3.0
 # Below this many first tokens in the interval the ratio is noise.
 TAIL_SPREAD_MIN_SAMPLES = 5
 MAX_MODEL_LEN = 16384
+# How much later a batch request's effective deadline is treated as being,
+# and so how long it must out-wait a live request to overtake it.
+BATCH_PENALTY_S = 10.0
+BATCH_TENANT = "batch"
 W_PREFIX = 2.0
 W_LOAD = 1.0
 
@@ -305,6 +309,31 @@ def place_score(
 
 def effective_deadline(deadline: float, now: float, enqueued_at: float, gain: float = AGING_GAIN) -> float:
     return deadline - (now - enqueued_at) * gain
+
+
+def queue_key(
+    *,
+    deadline: float,
+    now: float,
+    enqueued_at: float,
+    tenant: str,
+    gain: float = AGING_GAIN,
+    batch_penalty_s: float = BATCH_PENALTY_S,
+) -> float:
+    """The gateway's scheduling policy, as one number. Lower runs first.
+
+    Earliest deadline first, aged so that waiting makes a request more
+    urgent, with live users ahead of batch work. The optimizer runs as
+    `batch`, so this is what stops the project's own slow loop from starving
+    an agent turn.
+
+    The penalty is a delay and not a ban. A batch request that has waited
+    BATCH_PENALTY_S longer than a live one overtakes it, because aging moves
+    both at one second per second. That is the difference between a priority
+    queue and starvation.
+    """
+    aged = effective_deadline(deadline, now, enqueued_at, gain)
+    return aged + (batch_penalty_s if tenant == BATCH_TENANT else 0.0)
 
 
 def queue_bound(arrival_rate: float, budget_s: float = QUEUE_BUDGET_S, floor: int = QUEUE_FLOOR) -> int:

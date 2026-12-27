@@ -22,6 +22,7 @@ from control.gateway.signals import (
     Fleet,
     ReplicaSample,
     effective_deadline,
+    queue_key,
 )
 from control.router.prefix_belief import over_capacity
 
@@ -153,10 +154,7 @@ class MemoryStore:
     def pop_next(self, now: float) -> dict | None:
         if not self._queue:
             return None
-        nxt = min(
-            self._queue.values(),
-            key=lambda item: effective_deadline(float(item["deadline"]), now, float(item["enqueued_at"])),
-        )
+        nxt = min(self._queue.values(), key=lambda item: _order(item, now))
         self.drop_queue(str(nxt["request_id"]))
         return dict(nxt)
 
@@ -376,10 +374,7 @@ class RedisStore:
         items = self.queue_items()
         if not items:
             return None
-        nxt = min(
-            items,
-            key=lambda item: effective_deadline(float(item["deadline"]), now, float(item["enqueued_at"])),
-        )
+        nxt = min(items, key=lambda item: _order(item, now))
         self.drop_queue(str(nxt["request_id"]))
         return nxt
 
@@ -551,6 +546,16 @@ class RedisStore:
         lease_keys = list(self.redis.scan_iter(LEASE + "*"))
         cap_keys = list(self.redis.scan_iter(CAP + "*"))
         self.redis.delete(*(keys + prefix_keys + bucket_keys + lease_keys + cap_keys))
+
+
+def _order(item: dict, now: float) -> float:
+    """The gateway's scheduling policy applied to a stored queue row."""
+    return queue_key(
+        deadline=float(item["deadline"]),
+        now=now,
+        enqueued_at=float(item["enqueued_at"]),
+        tenant=str(item.get("tenant") or "lab"),
+    )
 
 
 _STORE: SignalStore | None = None

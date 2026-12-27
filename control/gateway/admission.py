@@ -3,7 +3,10 @@ from __future__ import annotations
 import time
 import urllib.error
 
+import os
+
 from control.gateway.queue import enqueue
+from control.gateway.workerqueue import QueueSet
 from control.gateway.metrics import METRICS
 from control.gateway.signals import (
     QUEUE_BUDGET_S,
@@ -31,6 +34,12 @@ DEFAULT_TENANT_TOKENS: dict[str, int] = {
 }
 DEFAULT_TOKENS_PER_MIN = 20_000
 
+# Seats per worker: the engine's own max_num_seqs. The gateway holds a
+# request in its own queue rather than handing it to a full engine, because a
+# request waiting here can be ordered and refused and one waiting inside vLLM
+# cannot. Kept in step with cluster/profiles.toml by ORCH_SEATS.
+DEFAULT_SEATS = 32
+
 
 class Gateway:
 
@@ -40,8 +49,12 @@ class Gateway:
         tokens_per_min: int | None = None,
         tenant_tokens: dict[str, int] | None = None,
         join_log: JoinLog | None = None,
+        seats: int | None = None,
     ) -> None:
         self.router = router
+        self.queues = QueueSet(
+            int(os.environ.get("ORCH_SEATS", DEFAULT_SEATS)) if seats is None else seats
+        )
         # Off unless a run asks for it (ORCH_JOIN_LOG). A unit test must not
         # append to a run's artefact.
         self.join_log = join_log if join_log is not None else joinlog_from_env()
@@ -63,6 +76,7 @@ class Gateway:
 
     def refresh_metrics(self) -> None:
         METRICS.refresh_from_router(self.router)
+        METRICS.observe_queues(self.queues)
 
     def handle(self, req: Request) -> Response:
         """Admit, place and queue one request, recording the join line once.
@@ -130,13 +144,29 @@ class Gateway:
             self.refresh_metrics()
             METRICS.observe_duration("gateway", time.perf_counter() - t0)
             return result.to_response()
-        # The queue gate and the placement decision. This is the wait the
-        # gateway imposes before the engine has seen anything at all.
+        # Our own queue, in front of the worker Place chose. The request
+        # waits here until a seat is free. It is never sent back to Place:
+        # a bounce would throw away the prefix the placement was made for and
+        # would hide the wait inside a retry.
+        queue = self.queues.for_worker(result.decode.id)
+        expired = queue.acquire(
+            request_id=req.id, tenant=req.tenant, timeout_s=req.timeout_s
+        )
+        if expired:
+            self._drop_queue(req.id)
+            return self._refused(
+                req, expired, t0, now, "waited past its own deadline", estimate
+            )
+
+        # The queue gate, the placement decision and the wait for a seat.
+        # This is everything the gateway costs before the engine sees
+        # anything at all.
         queue_s = max(0.0, (time.perf_counter() - t0) - admit_s)
 
         try:
             hop, completion = enqueue(result, req)
         except SliceOOM:
+            queue.release()
             self._drop_queue(req.id)
             self._log(req, "slice_oom", 503, now, None)
             METRICS.observe_duration("gateway", time.perf_counter() - t0)
@@ -146,6 +176,7 @@ class Gateway:
                 body={"error": {"type": "slice_oom", "message": "gpumem slice exceeded"}},
             )
         except (OSError, TimeoutError, urllib.error.URLError):
+            queue.release()
             self._drop_queue(req.id)
             METRICS.inc_shed("no_eligible_pod", 503)
             self._log(req, "no_eligible_pod", 503, now, 1)
@@ -156,6 +187,7 @@ class Gateway:
                 reason="no_eligible_pod",
                 message="worker unreachable",
             ).to_response()
+        queue.release()
         self._drop_queue(req.id)
         self._remember(result, req)
         if req.evict_after and hop:
@@ -229,10 +261,22 @@ class Gateway:
 
     def _queue_gate(self, req: Request, now: float) -> str | None:
         store = get_store()
+        # Sweep anything whose deadline has already passed. Each expiry is
+        # logged under ITS OWN request id: it used to be recorded against
+        # whichever request happened to trigger the sweep, which made the
+        # error log name the wrong caller.
         for item in store.queue_items():
             if float(item["deadline"]) <= now:
                 store.drop_queue(str(item["request_id"]))
-                self._log(req, "deadline_unmeetable", 429, now, None, float(item.get("estimate_s") or 0))
+                self._log_row(
+                    request_id=str(item["request_id"]),
+                    tenant=str(item.get("tenant") or "lab"),
+                    reason="deadline_unmeetable",
+                    status=429,
+                    now=now,
+                    retry=None,
+                    estimate=float(item.get("estimate_s") or 0),
+                )
         rate = store.note_arrival(now)
         if store.queue_items() and len(store.queue_items()) + 1 > queue_bound(rate, QUEUE_BUDGET_S, QUEUE_FLOOR):
             return "queue_depth"
@@ -298,12 +342,33 @@ class Gateway:
         retry: float | None,
         estimate: float | None = None,
     ) -> None:
+        self._log_row(
+            request_id=req.id,
+            tenant=req.tenant,
+            reason=reason,
+            status=status,
+            now=now,
+            retry=retry,
+            estimate=estimate,
+        )
+
+    @staticmethod
+    def _log_row(
+        *,
+        request_id: str,
+        tenant: str,
+        reason: str,
+        status: int,
+        now: float,
+        retry: float | None,
+        estimate: float | None = None,
+    ) -> None:
         event = {
             "ts": now,
             "status": int(status),
             "reason": reason,
-            "tenant": req.tenant,
-            "request_id": req.id,
+            "tenant": tenant,
+            "request_id": request_id,
             "retry_after": retry,
         }
         if estimate is not None:
