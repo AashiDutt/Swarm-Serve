@@ -269,6 +269,14 @@ about Cv² is made until the GPU run.**
   it gets checked against real contention between two co-located workers.
 - **Two workers, one GPU.** We read "at least two workers" as two separate
   vLLM processes, each with its own KV pool, queue and `/metrics`.
+- **The budget guard needed a credential it treated as optional.** Without
+  `LAMBDA_CLOUD_API_KEY` it ran `sudo shutdown -h now`, on the belief that
+  halting the OS stopped the spend. Lambda's own documentation warns against
+  that command by name: the instance enters Alert status and billing
+  continues. The fallback therefore produced the worst available outcome, an
+  unreachable box with the meter running, while reporting that the spend had
+  stopped. There is no local action that stops it; only a terminate call to
+  the provider does. The guard now refuses and says so.
 - **Modal: considered and declined.** Checked on 2026-12-27, after the
   control plane was built and rehearsed. Modal offers no RTX A6000; its
   nearest 48 GB card is the L40S at $0.000553 a second, which is $1.99 an

@@ -75,9 +75,21 @@ terminate() {
       -H 'Content-Type: application/json' \
       --form-string "instance_ids=${LAMBDA_INSTANCE_ID}" || true
   else
-    echo "  LAMBDA_CLOUD_API_KEY or LAMBDA_INSTANCE_ID unset; cannot call the API." >&2
-    echo "  Shutting the box down instead so the spend stops." >&2
-    sudo shutdown -h now
+    # It used to run `sudo shutdown -h now` here, on the belief that halting
+    # the OS stopped the spend. It does not. Lambda's own documentation warns
+    # against that command by name: the instance goes into Alert status and
+    # BILLING CONTINUES. So the fallback achieved the worst of both - the box
+    # unreachable, so nobody could fix it, and the meter still running.
+    #
+    # There is no local action that stops the spend. Only a terminate call to
+    # the provider does, so without the credentials for it this guard can
+    # warn and nothing more. It says so loudly rather than pretending.
+    echo "  LAMBDA_CLOUD_API_KEY or LAMBDA_INSTANCE_ID unset." >&2
+    echo "  THE SPEND IS NOT STOPPED, AND THIS GUARD CANNOT STOP IT." >&2
+    echo "  Nothing on the box can: halting the OS leaves the instance" >&2
+    echo "  billable and unreachable. Terminate it in the dashboard NOW." >&2
+    echo "  https://cloud.lambdalabs.com/instances" >&2
+    return 1
   fi
 }
 
