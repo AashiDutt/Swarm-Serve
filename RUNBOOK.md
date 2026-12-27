@@ -4,8 +4,37 @@ Every command, in order, with what to look for and what to do when it does
 not appear. Phases 0 and 7 cost nothing. The meter runs from phase 1 to
 phase 7, so everything that can be done off the clock is in phase 0.
 
-Two machines are involved. **[laptop]** is this repository on your Mac.
-**[box]** is a shell on the rented GPU instance. Each command says which.
+## Where to run everything
+
+Two machines are involved.
+
+**[laptop]** is this repository on your Mac. Every laptop command assumes you
+are in its root. Start every laptop terminal with:
+
+    cd ~/Desktop/tinyharness-lab
+
+Relative commands such as `python3 -m pytest tests/ -q` and
+`python -m control.gateway.serve` only resolve from there. The course
+materials live in a different repository, `~/Desktop/jigglypuff-code`, and
+running a lab command from it fails with a `ModuleNotFoundError` that reads
+like a broken install.
+
+**[box]** is a shell on the rented GPU instance. `cluster/scripts/ssh.sh`
+lands you in `~/tinyharness-lab`, which is where
+`cluster/scripts/sync_to_lambda.sh` puts the project. Every box command
+assumes that directory. If a box command fails with `No module named
+control`, you are in the wrong place:
+
+    cd ~/tinyharness-lab
+
+Two exports belong in every box terminal, set once:
+
+    export PYTHONPATH=~/tinyharness-lab
+    export PATH=~/tinyharness-lab/.venv/bin:$PATH
+
+`lambda_setup.sh` builds that `.venv` at the repository root. It used to
+build it in `cluster/` and look for `requirements.txt` there, which does not
+exist, so it failed on the box with "Could not open requirements file".
 
 A note on what this run does NOT use. `lambda_k3s_hami.sh` and
 `day2_observability.sh` build a k3s cluster with Helm, and
@@ -20,6 +49,8 @@ the design asks for.
 
 ### 0.1 Fix the key and the ignore rule
 
+**[laptop]**
+
 The key is world-readable, so `ssh` will refuse it, and `*.pem` is not
 ignored in the `jigglypuff-code` repository, so one `git add -A` there would
 publish it.
@@ -29,6 +60,8 @@ publish it.
 
 ### 0.2 Rotate the exposed credentials
 
+**[laptop]**
+
 `class2/inside-vllm-anatomy-of-a-high-throughput-llm-inference-system.ipynb`
 cell 3 holds a live `MODAL_TOKEN_SECRET` and `HF_TOKEN` in a tracked file.
 Blank the cell, then rotate both at the provider. They are in shell history
@@ -36,20 +69,30 @@ and in a transcript, so blanking alone does not make them safe.
 
 ### 0.3 Write the connection file
 
+**[laptop]**
+
 `cluster/.env` is read by `ssh.sh` and `sync_to_lambda.sh`. It is ignored by
 git. Fill in the instance address once you have it, in phase 1.
 
-    cat > cluster/.env <<'EOF'
+`.env` sits at the repository root, and git ignores it. The variable is
+`LAMBDA`, not `LAMBDA_HOST`: that is the name `ssh.sh` and
+`sync_to_lambda.sh` both test for, and a misspelt one makes them exit with
+"Set LAMBDA and LAMBDA_SSH_KEY in .env".
+
+    cd ~/Desktop/tinyharness-lab
+    cat > .env <<'EOF'
     LAMBDA_SSH_KEY=/Users/aashidutt/Desktop/jigglypuff-code/ABI-COURSE.pem
-    LAMBDA_HOST=ubuntu@PUT_THE_IP_HERE
+    LAMBDA=ubuntu@PUT_THE_IP_HERE
     LAMBDA_CLOUD_API_KEY=
     LAMBDA_INSTANCE_ID=
     EOF
-    chmod 600 cluster/.env
+    chmod 600 .env
 
 ### 0.4 Confirm the laptop side still passes
 
-    python3 -m pytest tests/ -q
+**[laptop]**
+
+    cd ~/Desktop/tinyharness-lab && python3 -m pytest tests/ -q
 
 Expect `418 passed, 1 skipped`. If anything fails, stop. Do not rent a GPU
 to debug the laptop.
@@ -60,9 +103,13 @@ to debug the laptop.
 
 ### 1.1 Rent one A6000
 
+**[your hands, in the provider console]**
+
 Ubuntu with CUDA. Note the IP. Put it in `cluster/.env` as `LAMBDA_HOST`.
 
 ### 1.2 Read the real price
+
+**[your hands, in the provider console]**
 
 Read the hourly rate off the console. `budget_guard.sh` assumes `1.09`, and
 that assumption was wrong once already: it held `2.18`, a two-GPU price,
@@ -70,9 +117,13 @@ applied to a one-GPU run.
 
 ### 1.3 Open the shell
 
-    bash cluster/scripts/ssh.sh
+**[laptop]**
+
+    cd ~/Desktop/tinyharness-lab && bash cluster/scripts/ssh.sh
 
 ### 1.4 Start the budget guard before anything else
+
+**[box]**
 
 On the box, in its own terminal. Replace the rate with the one you just read.
 
@@ -89,11 +140,16 @@ more than the whole experiment.
 
 ### 2.1 Copy the repository up
 
-From the laptop:
+**[laptop]**
+and `notebook/` included. It used to copy `cluster/` alone, inherited from
+the class 6 lab where that directory was the whole project; the gateway would
+then not have been on the box at all.
 
-    bash cluster/scripts/sync_to_lambda.sh
+    cd ~/Desktop/tinyharness-lab && bash cluster/scripts/sync_to_lambda.sh
 
 ### 2.2 Environment and dependencies
+
+**[box]**
 
     bash cluster/scripts/lambda_setup.sh
 
@@ -102,6 +158,8 @@ every capacity figure in `DESIGN.md` is about different hardware, and the run
 must say so.
 
 ### 2.3 Launch one worker with defaults, only to measure
+
+**[box]**
 
 Two workers at 0.425 each is the experiment. This first launch is at the
 default so the engine reports what one process actually gets.
@@ -121,11 +179,15 @@ the prediction gets recorded as wrong.
 
 ### 2.4 Start the second worker
 
+**[box]**
+
 In another terminal, same flags, `--port 8001`. Both must be up together
 before calibration, because the second process on a shared card may be left
 with a smaller pool.
 
 ### 2.5 Check what the engine actually supports
+
+**[box]**
 
     python cluster/scripts/verify_engine_capabilities.py --engine http://127.0.0.1:8000
 
@@ -137,6 +199,8 @@ lacks looks like it is working while measuring nothing.
 ## Phase 3 - calibration (box, 30 to 40 minutes)
 
 ### 3.1 Derive the profiles from the measured pool
+
+**[box]**
 
     python cluster/scripts/calibrate_pins.py \
       --engine http://127.0.0.1:8000 --engine http://127.0.0.1:8001 \
@@ -151,6 +215,8 @@ When it looks right:
 
 ### 3.2 Fill the pins by hand
 
+**[box]**
+
 `calibrate_pins.py` prints the list and where each value comes from. Blank
 means unpinned, deliberately: a plausible default would pass a glance and pin
 nothing. Then:
@@ -161,6 +227,8 @@ Silence means pinned. An exception names the field that is still missing.
 
 ### 3.3 Fit the timing
 
+**[box]**
+
     python cluster/scripts/measure_calibration.py \
       --engine http://127.0.0.1:8000 --profile normal --repeats 3
 
@@ -168,6 +236,8 @@ This fits prefill rate, inter-token latency and queueing from measurement, so
 every threshold can be traced to a number rather than a guess.
 
 ### 3.4 Relaunch both workers through the launcher
+
+**[box]**
 
 Kill the two default-launched workers first. The launcher refuses any value
 it cannot resolve from the pins and the profile, which is what stops a
@@ -179,6 +249,8 @@ it cannot resolve from the pins and the profile, which is what stops a
 Review the command, then drop `--print` to run it. Repeat for `vllm-gpu1.yaml`.
 
 ### 3.5 Prove the override was honoured
+
+**[box]**
 
     python cluster/scripts/verify_engine_capabilities.py \
       --engine http://127.0.0.1:8000 --expect-blocks <kv_blocks from the profile>
@@ -192,6 +264,8 @@ constrained.
 ## Phase 4 - the gateway and the recorder (box, 10 minutes)
 
 ### 4.1 Start the gateway
+
+**[box]**
 
     PREFILL_URLS=http://127.0.0.1:8000,http://127.0.0.1:8001 \
     DECODE_URLS=http://127.0.0.1:8000,http://127.0.0.1:8001 \
@@ -207,11 +281,15 @@ not the GPU, and `analyse` will say so.
 
 ### 4.2 Confirm both workers are seen
 
+**[box]**
+
     curl -s http://127.0.0.1:8080/metrics | grep -E "orch_replica_healthy|orch_kv_free"
 
 Two healthy replicas. One means the fleet is half the size the run claims.
 
 ### 4.3 Start the scrape recorder
+
+**[box]**
 
 In its own terminal, for the whole run:
 
@@ -234,6 +312,8 @@ as refusals the load did not cause. Restart the gateway from 4.1, changing
 
 ### 5.1 The 5-agent baseline, three repeats per profile
 
+**[box]**
+
 Required: "overloaded" and the `p99_spread` target are both *defined*
 relative to this, so it is not optional.
 
@@ -250,11 +330,15 @@ Repeat with `r2`, `r3`. Then switch the profile (phase 3.4) and repeat for
 
 ### 5.2 Freeze the thresholds
 
+**[box]**
+
 Compute the `p99_spread` target from the baseline now, before any 25-agent
 run, and write it into `DESIGN.md`. A threshold chosen after seeing the
 result is not a prediction.
 
 ### 5.3 The 25-agent arms
+
+**[box]**
 
 Five swarms of five agents, controls on and off, three repeats, every
 profile.
@@ -281,6 +365,8 @@ error path instead of the absence of a plane.
 
 ### 5.4 Check the overload condition
 
+**[box]**
+
     python -m control.observability.analyse results/arm-normal-off-r1.jsonl
 
 Overloaded means **both**: live-user p95 at least twice its 5-agent value,
@@ -293,13 +379,19 @@ agents fail it, add two swarms at a time up to 45, and report the count used.
 
 ### 6.1 Bring the artefacts down
 
+**[laptop]**
+
 From the laptop:
 
-    rsync -av -e "ssh -i ~/Desktop/jigglypuff-code/ABI-COURSE.pem" \
+    cd ~/Desktop/tinyharness-lab && rsync -av \
+      -e "ssh -i ~/Desktop/jigglypuff-code/ABI-COURSE.pem" \
       ubuntu@PUT_THE_IP_HERE:~/tinyharness-lab/results/ results/
 
 ### 6.2 Read every run
 
+**[laptop]**
+
+    cd ~/Desktop/tinyharness-lab
     for f in results/arm-*.jsonl; do echo "## $f"; python3 -m control.observability.analyse "$f"; done
 
 Show all three repeats and their range, never the mean alone. Where two
@@ -308,7 +400,9 @@ shown.
 
 ### 6.3 Execute the notebook
 
-    cd notebook && python3 -c "import nbformat; from nbclient import NotebookClient; nb=nbformat.read('part5.ipynb',as_version=4); NotebookClient(nb,timeout=300,kernel_name='python3',resources={'metadata':{'path':'.'}}).execute(); nbformat.write(nb,'part5.ipynb')"
+**[laptop]**
+
+    cd ~/Desktop/tinyharness-lab/notebook && python3 -c "import nbformat; from nbclient import NotebookClient; nb=nbformat.read('part5.ipynb',as_version=4); NotebookClient(nb,timeout=300,kernel_name='python3',resources={'metadata':{'path':'.'}}).execute(); nbformat.write(nb,'part5.ipynb')"
 
 ---
 
@@ -316,15 +410,22 @@ shown.
 
 ### 7.1 Confirm the artefacts are down
 
-    ls -la results/ && python3 -m control.observability.analyse results/arm-normal-on-r1.jsonl | head -5
+**[laptop]**
+
+    cd ~/Desktop/tinyharness-lab && ls -la results/ \
+      && python3 -m control.observability.analyse results/arm-normal-on-r1.jsonl | head -5
 
 ### 7.2 Terminate the instance
+
+**[your hands, in the provider console]**
 
 In the provider console, by hand. Do not leave this to the budget guard: the
 guard is the backstop for a run that overruns, not the plan. The instance
 bills while it exists, idle included.
 
 ### 7.3 Record what the run did not show
+
+**[laptop]**
 
 In `DESIGN.md`, under its own heading. Null results, failed policies and
 unexpected findings go in as they happened.

@@ -200,6 +200,18 @@ second process on a shared card may be left with less, and writes the derived
 numbers into `profiles.toml` by line so the file keeps its comments. It
 touches `pins.toml` never, and prints what a human must still supply.
 
+**Three of the ship scripts pointed at the wrong directory.** All inherited
+from the class 6 lab, where `cluster/` was the whole project rather than one
+directory of it. `sync_to_lambda.sh` copied `cluster/` alone, so `control/`,
+`app/`, `tests/` and `notebook/` would not have reached the box at all and
+`python -m control.gateway.serve` would have failed there with a
+`ModuleNotFoundError`. `ssh.sh` landed in `~/class6`. `lambda_setup.sh` built
+its virtual environment in `cluster/` and looked for `requirements.txt`
+there, which does not exist, so it would have stopped at "Could not open
+requirements file". Each one would have failed on the meter rather than on
+the laptop. All three now resolve the repository root, and `RUNBOOK.md`
+marks every step `[laptop]`, `[box]` or `[your hands]`.
+
 424 tests pass.
 
 **Measured spans, two swarms against stubs:**

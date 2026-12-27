@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# The REPOSITORY root, not cluster/. This script was inherited from the
+# class 6 lab, where cluster/ was the whole project. Here it is one directory
+# of it, and syncing only cluster/ would leave control/, app/, tests/ and
+# notebook/ off the box entirely - so `python -m control.gateway.serve` would
+# fail there with a ModuleNotFoundError after the meter had already started.
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
 if [[ -f "$ROOT/.env" ]]; then
@@ -15,13 +20,21 @@ if [[ -z "${LAMBDA:-}" || -z "${LAMBDA_SSH_KEY:-}" || ! -f "$LAMBDA_SSH_KEY" ]];
   exit 1
 fi
 
-echo "Sync Mac → $LAMBDA:~/class6/"
-ssh -i "$LAMBDA_SSH_KEY" -o StrictHostKeyChecking=accept-new "$LAMBDA" "mkdir -p ~/class6"
+# Where the project lives on the box. ~/class6 was the class 6 lab's name
+# for it, and this is not that project.
+REMOTE_DIR="${REMOTE_DIR:-tinyharness-lab}"
+
+echo "Sync Mac -> $LAMBDA:~/$REMOTE_DIR/  (from $ROOT)"
+ssh -i "$LAMBDA_SSH_KEY" -o StrictHostKeyChecking=accept-new "$LAMBDA" "mkdir -p ~/$REMOTE_DIR"
 rsync -avz -e "ssh -i $LAMBDA_SSH_KEY -o StrictHostKeyChecking=accept-new" \
   --exclude '.venv' \
   --exclude '__pycache__' \
   --exclude '.pytest_cache' \
   --exclude '.env' \
+  --exclude '.git' \
+  --exclude '.ipynb_checkpoints' \
+  --exclude 'results' \
+  --exclude 'logs' \
   ./ \
-  "$LAMBDA:~/class6/"
+  "$LAMBDA:~/$REMOTE_DIR/"
 echo "Synced."

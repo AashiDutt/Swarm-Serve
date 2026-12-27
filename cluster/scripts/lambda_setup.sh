@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# The REPOSITORY root, not cluster/. requirements.txt lives at the root, and
+# with ROOT set to cluster/ this failed on the box with "Could not open
+# requirements file" - after the meter had started. Inherited from the class 6
+# lab, where cluster/ was the whole project. sync_to_lambda.sh and ssh.sh had
+# the same bug.
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
 echo "== GPU =="
