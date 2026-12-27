@@ -157,6 +157,29 @@ It prints a spend line on each tick and terminates the instance at the cap.
 Starting it after the work, or not at all, is how a forgotten instance costs
 more than the whole experiment.
 
+**The API key is required, not optional.** A terminate call to the provider
+is the only thing that stops the spend. Lambda bills an instance until it is
+terminated in the dashboard or through the API, and its documentation warns
+by name against `sudo shutdown -h now`: the instance enters Alert status and
+billing continues. Nothing the guard can do from inside the box helps. It
+used to attempt that shutdown, which gave the worst of both - the box
+unreachable, so nobody could log in and fix it, and the meter still running.
+It now refuses and tells you to terminate by hand.
+
+Get the key from the Lambda dashboard under API keys. The instance id is on
+the instance's own page, and also comes back from:
+
+    curl -u "$LAMBDA_CLOUD_API_KEY:" https://cloud.lambdalabs.com/api/v1/instances
+
+Check the arithmetic before trusting the guard with the cap. This bills
+nothing and starts nothing:
+
+    bash cluster/scripts/budget_guard.sh --once --dry-run --rate 1.09 --cap 30
+
+Keeping them in `.env` instead of exporting them by hand means
+`sync_to_lambda.sh` will not carry them to the box, since it excludes
+`.env` - so set them in the box shell as above, or source the file there.
+
 ---
 
 ## Phase 2 - bring-up (box, 1 to 2 hours)
