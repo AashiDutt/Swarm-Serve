@@ -143,6 +143,27 @@ in the course repository. The public line to paste comes from:
 Then set `LAMBDA_SSH_KEY` in `.env` to whichever one Lambda lists. Both are
 already mode 0600, which `ssh` requires.
 
+**Or let Lambda generate one at launch.** The console offers this, and it
+downloads a `.pem` once - there is no second chance to download it, and
+Lambda cannot show it again. `ABI-COURSE.pem` almost certainly arrived this
+way. Three things to do with it, in order:
+
+    mv ~/Downloads/THE_NEW_KEY.pem ~/.ssh/
+    chmod 600 ~/.ssh/THE_NEW_KEY.pem
+    ssh-keygen -lf ~/.ssh/THE_NEW_KEY.pem
+
+A browser download arrives mode 0644 and `ssh` refuses a private key that
+other local users can read, with `UNPROTECTED PRIVATE KEY FILE` - the first
+failure anyone hits on this path. `~/.ssh/` rather than a repository folder
+is deliberate: both repositories ignore `*.pem` now, but a key that never
+sits in a working tree cannot be committed by a future `git add -A` in a
+repository that does not.
+
+Then point `.env` at it:
+
+    cd ~/Desktop/tinyharness-lab
+    sed -i '' 's|^LAMBDA_SSH_KEY=.*|LAMBDA_SSH_KEY='"$HOME"'/.ssh/THE_NEW_KEY.pem|' .env
+
 ### 1.2 Launch the instance
 
 **[your hands, in the provider console]**
