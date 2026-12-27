@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from control.gateway.identity import Identity, from_headers as identity_from_headers
@@ -128,6 +129,55 @@ def estimate_prompt_tokens(payload: dict) -> int:
     text = _message_text(payload)
     return max(16, max(1, len(text) // 4))
 
+def _canonical(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def prefix_key(payload: dict, tenant: str) -> str | None:
+    """The cache key for this request's SHARED prefix, namespaced by tenant.
+
+    Three things were wrong with hashing sha256(text[:256]).
+
+    The key was not namespaced. Two tenants whose prompts begin the same way
+    - and agents of the same kind always do, because the system prompt is the
+    same - produced the SAME key. The router then read tenant A's record as
+    evidence that a worker held tenant B's prefix, and routed B onto A's
+    data. That is the prefix-cache leak from the deck, and the deck's answer
+    is exactly this: a namespace per tenant ID.
+
+    The key covered only 256 characters. Any two prompts sharing a preamble
+    longer than that collided, however different the rest.
+
+    The key ignored tools. A chat template renders tool definitions AHEAD of
+    the messages, so two requests with the same messages and different tools
+    do not share a prefix in the engine at all. Scoring them as a hit sent
+    work to a worker that had to prefill from the first token.
+
+    The key covers the shared portion only - every message but the last, or
+    as many as the caller's own `prefix_len` says. The final message is the
+    unique sub-goal, and including it would give every turn its own key and
+    no reuse at all.
+    """
+    given = payload.get("prefix_hash")
+    if given:
+        return f"{tenant}:{given}"
+    msgs = payload.get("messages")
+    if isinstance(msgs, list) and msgs:
+        raw = payload.get("prefix_len")
+        n = max(1, len(msgs) - 1) if raw is None else int(raw)
+        n = max(1, min(n, len(msgs)))
+        body = _canonical(msgs[:n])
+    else:
+        body = _message_text(payload)
+    if not body:
+        return None
+    tools = _canonical(payload.get("tools") or [])
+    digest = hashlib.sha256(
+        f"{tenant}\x00{tools}\x00{body}".encode("utf-8")
+    ).hexdigest()[:16]
+    return f"{tenant}:{digest}"
+
+
 SAMPLING_KEYS = ("temperature", "top_p", "top_k", "seed", "stop", "presence_penalty",
                  "frequency_penalty", "repetition_penalty")
 
@@ -143,9 +193,8 @@ def request_from_openai(payload: dict, headers: object | None = None) -> Request
     no agent, and the Request says so rather than guessing.
     """
     text = _message_text(payload)
-    prefix = payload.get("prefix_hash") or (
-        hashlib.sha256(text[:256].encode("utf-8")).hexdigest()[:16] if text else None
-    )
+    tenant = str(payload.get("tenant") or payload.get("user") or "lab")
+    prefix = prefix_key(payload, tenant)
     prefix_len = payload.get("prefix_len")
     # (tokens, measured). False means every gate below ran on the len//4
     # heuristic, and admission counts that.
@@ -158,7 +207,7 @@ def request_from_openai(payload: dict, headers: object | None = None) -> Request
         max_new_tokens=int(payload.get("max_tokens", payload.get("max_new_tokens", 512))),
         prefix_hash=prefix,
         timeout_s=float(payload.get("timeout_s", 30)),
-        tenant=str(payload.get("tenant") or payload.get("user") or "lab"),
+        tenant=tenant,
         capability=str(payload.get("capability") or ""),
         prompt=text,
         messages=payload.get("messages") if isinstance(payload.get("messages"), list) else None,

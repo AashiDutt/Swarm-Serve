@@ -160,7 +160,12 @@ class FakeWorker:
             self._prefill_left[req.id] = uncached
 
             self._kv_by_req[req.id] = 0
-            self.bus.record(self.id, req.prefix_hash, req.prompt_tokens)
+            self.bus.record(
+                self.id,
+                req.prefix_hash,
+                req.prompt_tokens,
+                capacity_tokens=self.kv_capacity,
+            )
             self._drain_prefill(req.id)
         else:
             self._kv_by_req.setdefault(req.id, 0)

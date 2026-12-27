@@ -5,13 +5,17 @@ import os
 import urllib.error
 import urllib.request
 
+import time
+
 from control.gateway.metrics import METRICS
 from control.gateway.types import Request
+from control.router.prefix_belief import over_capacity
 
 class KVBus:
 
     def __init__(self) -> None:
         self._cached: dict[tuple[str, str], int] = {}
+        self._seen: dict[tuple[str, str], float] = {}
         self.hops: list[dict] = []
 
     def cached(self, worker_id: str, prefix_hash: str | None) -> int:
@@ -19,14 +23,34 @@ class KVBus:
             return 0
         return self._cached.get((worker_id, prefix_hash), 0)
 
-    def record(self, worker_id: str, prefix_hash: str | None, tokens: int) -> None:
+    def record(
+        self,
+        worker_id: str,
+        prefix_hash: str | None,
+        tokens: int,
+        *,
+        capacity_tokens: int | None = None,
+        now: float | None = None,
+    ) -> None:
         if not prefix_hash:
             return
         key = (worker_id, prefix_hash)
         self._cached[key] = max(self._cached.get(key, 0), tokens)
+        self._seen[key] = time.time() if now is None else float(now)
+        if not capacity_tokens:
+            return
+        held = self.prefixes_for(worker_id)
+        seen = {h: t for (wid, h), t in self._seen.items() if wid == worker_id}
+        ghosts = over_capacity(held, seen, capacity_tokens)
+        for ghost in ghosts:
+            self._cached.pop((worker_id, ghost), None)
+            self._seen.pop((worker_id, ghost), None)
+        if ghosts:
+            METRICS.inc_prefix_ghost(len(ghosts))
 
     def forget_worker(self, worker_id: str) -> None:
         self._cached = {k: v for k, v in self._cached.items() if k[0] != worker_id}
+        self._seen = {k: v for k, v in self._seen.items() if k[0] != worker_id}
 
     def prefixes_for(self, worker_id: str) -> dict[str, int]:
         return {h: n for (wid, h), n in self._cached.items() if wid == worker_id}
@@ -37,11 +61,13 @@ class KVBus:
             key = (worker_id, prefix_hash)
             n = 1 if key in self._cached else 0
             self._cached.pop(key, None)
+            self._seen.pop(key, None)
         else:
             keys = [k for k in self._cached if k[0] == worker_id]
             n = len(keys)
             for key in keys:
                 del self._cached[key]
+                self._seen.pop(key, None)
         if n:
             METRICS.inc_kv_evict(n)
         return n

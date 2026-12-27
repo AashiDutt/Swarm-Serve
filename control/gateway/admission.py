@@ -257,7 +257,16 @@ class Gateway:
             return
         store = get_store()
         for worker in (result.prefill, result.decode):
-            store.remember_prefix(worker.id, req.prefix_hash, req.prompt_tokens)
+            # The measured pool size, so the belief cannot claim more cached
+            # tokens than the card can physically hold. None means the pool
+            # was never measured, and nothing is trimmed on a guess.
+            sample = store.get_replica(worker.id)
+            store.remember_prefix(
+                worker.id,
+                req.prefix_hash,
+                req.prompt_tokens,
+                capacity_tokens=None if sample is None else sample.kv_capacity_tokens,
+            )
 
     def _refused(
         self,

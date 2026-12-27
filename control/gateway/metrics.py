@@ -176,6 +176,10 @@ class Metrics:
         self.kv_transfer_total = 0
         self.kv_transfer_tokens = 0
         self.kv_evict_total = 0
+        # Prefix records dropped because the pool cannot physically hold what
+        # we believed was cached. Each one is a hit the router would have
+        # scored on data the engine had already evicted.
+        self.prefix_ghost_total = 0
         # How often a gate fired on the len//4 character heuristic rather
         # than a token count the caller measured. Every admission decision
         # rests on this number, so its provenance has to be visible.
@@ -242,6 +246,9 @@ class Metrics:
 
     def inc_kv_evict(self, n: int = 1) -> None:
         self.kv_evict_total += int(n)
+
+    def inc_prefix_ghost(self, n: int = 1) -> None:
+        self.prefix_ghost_total += int(n)
 
     def observe_duration(self, stage: str, seconds: float) -> None:
         if stage not in self.latency:
@@ -355,6 +362,11 @@ class Metrics:
             f"orch_kv_transfer_tokens {self.kv_transfer_tokens}",
             "# TYPE orch_kv_evict_total counter",
             f"orch_kv_evict_total {self.kv_evict_total}",
+            "# HELP orch_prefix_ghost_total Prefix records dropped because the"
+            " believed cache exceeded the measured KV pool. Each is a hit the"
+            " router would have scored on data the engine had already evicted",
+            "# TYPE orch_prefix_ghost_total counter",
+            f"orch_prefix_ghost_total {self.prefix_ghost_total}",
             "# HELP orch_token_estimate_fallback_total Gate decisions made on the"
             " len//4 character heuristic because the caller sent no token count",
             "# TYPE orch_token_estimate_fallback_total counter",

@@ -60,8 +60,27 @@ WEIGHTS: dict[Scorer, float] = {
     score_queue_depth: 1.0,
 }
 
-PREFILL_SCORERS: list[Scorer] = [score_prefix_cache, score_token_load, score_kv_utilisation]
-DECODE_SCORERS: list[Scorer] = [score_active_request, score_kv_utilisation]
+# score_queue_depth was written, given a weight, and left out of both lists,
+# so it never ran.
+#
+# It is not a duplicate of the load scorers. For a vLLM replica
+# `tokens_in_flight` and `active_requests` are both waiting + running, while
+# `queue_depth` is waiting alone. Adding it therefore weights a WAITING
+# request twice and a RUNNING one once, which is the right ordering: a
+# running request is being served, a waiting one is pure queue. Without it
+# the router treated a worker with eight queued requests and one with eight
+# in flight as equally good.
+PREFILL_SCORERS: list[Scorer] = [
+    score_prefix_cache,
+    score_token_load,
+    score_kv_utilisation,
+    score_queue_depth,
+]
+DECODE_SCORERS: list[Scorer] = [
+    score_active_request,
+    score_kv_utilisation,
+    score_queue_depth,
+]
 
 def is_unknown(snap: Snapshot | None) -> bool:
     if snap is None:

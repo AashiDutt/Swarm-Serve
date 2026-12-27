@@ -17,17 +17,20 @@ from control.gateway.leases import (
     RESERVED,
     Lease,
 )
+from control.gateway.metrics import METRICS
 from control.gateway.signals import (
     Fleet,
     ReplicaSample,
     effective_deadline,
 )
+from control.router.prefix_belief import over_capacity
 
 FLEET = "class6:fleet"
 ERRORS = "class6:logs:errors"
 QUEUE = "class6:queue"
 ARRIVALS = "class6:arrivals"
 PREFIX = "class6:prefix:"
+PREFIX_TS = "class6:prefix_ts:"
 BUCKET = "class6:bucket:"
 LEASE = "class6:lease:"
 CAP = "class6:cap:"
@@ -42,7 +45,15 @@ class SignalStore(Protocol):
     def retain(self, pod_ids: set[str]) -> None: ...
     def get_replica(self, pod_id: str) -> ReplicaSample | None: ...
     def fleet(self, now: float | None = None) -> Fleet: ...
-    def remember_prefix(self, pod_id: str, prefix_hash: str, tokens: int) -> None: ...
+    def remember_prefix(
+        self,
+        pod_id: str,
+        prefix_hash: str,
+        tokens: int,
+        *,
+        capacity_tokens: int | None = None,
+        now: float | None = None,
+    ) -> None: ...
     def prefix_map(self, pod_id: str) -> dict[str, int]: ...
     def try_take(self, tenant: str, n: int, capacity: int, refill_per_s: float, now: float) -> bool: ...
     def push_queue(self, item: dict) -> None: ...
@@ -67,6 +78,8 @@ class MemoryStore:
     def __init__(self) -> None:
         self._fleet: dict[str, ReplicaSample] = {}
         self._prefix: dict[str, dict[str, int]] = {}
+        # When each prefix record was last written, for the capacity bound.
+        self._prefix_ts: dict[str, dict[str, float]] = {}
         self._buckets: dict[str, tuple[float, float]] = {}
         self._queue: dict[str, dict] = {}
         self._arrivals: list[float] = []
@@ -92,11 +105,25 @@ class MemoryStore:
     def fleet(self, now: float | None = None) -> Fleet:
         return Fleet(replicas=list(self._fleet.values()), now=time.time() if now is None else now)
 
-    def remember_prefix(self, pod_id: str, prefix_hash: str, tokens: int) -> None:
+    def remember_prefix(
+        self,
+        pod_id: str,
+        prefix_hash: str,
+        tokens: int,
+        *,
+        capacity_tokens: int | None = None,
+        now: float | None = None,
+    ) -> None:
         if not prefix_hash:
             return
         held = self._prefix.setdefault(pod_id, {})
         held[prefix_hash] = max(int(tokens), held.get(prefix_hash, 0))
+        seen = self._prefix_ts.setdefault(pod_id, {})
+        seen[prefix_hash] = time.time() if now is None else float(now)
+        for ghost in over_capacity(held, seen, capacity_tokens):
+            held.pop(ghost, None)
+            seen.pop(ghost, None)
+            METRICS.inc_prefix_ghost()
 
     def prefix_map(self, pod_id: str) -> dict[str, int]:
         return dict(self._prefix.get(pod_id, {}))
@@ -274,12 +301,31 @@ class RedisStore:
         samples = [ReplicaSample.from_dict(json.loads(value)) for value in raw.values()]
         return Fleet(replicas=samples, now=time.time() if now is None else now)
 
-    def remember_prefix(self, pod_id: str, prefix_hash: str, tokens: int) -> None:
+    def remember_prefix(
+        self,
+        pod_id: str,
+        prefix_hash: str,
+        tokens: int,
+        *,
+        capacity_tokens: int | None = None,
+        now: float | None = None,
+    ) -> None:
         if not prefix_hash:
             return
         key = PREFIX + pod_id
+        ts_key = PREFIX_TS + pod_id
         current = int(self.redis.hget(key, prefix_hash) or 0)
         self.redis.hset(key, prefix_hash, max(int(tokens), current))
+        self.redis.hset(ts_key, prefix_hash, time.time() if now is None else float(now))
+        if not capacity_tokens:
+            return
+        held = {k: int(v) for k, v in self.redis.hgetall(key).items()}
+        seen = {k: float(v) for k, v in self.redis.hgetall(ts_key).items()}
+        ghosts = over_capacity(held, seen, capacity_tokens)
+        if ghosts:
+            self.redis.hdel(key, *ghosts)
+            self.redis.hdel(ts_key, *ghosts)
+            METRICS.inc_prefix_ghost(len(ghosts))
 
     def prefix_map(self, pod_id: str) -> dict[str, int]:
         raw = self.redis.hgetall(PREFIX + pod_id)
@@ -500,6 +546,7 @@ class RedisStore:
     def reset(self) -> None:
         keys = [FLEET, ERRORS, QUEUE, ARRIVALS, LEASE_COUNTS]
         prefix_keys = list(self.redis.scan_iter(PREFIX + "*"))
+        prefix_keys += list(self.redis.scan_iter(PREFIX_TS + "*"))
         bucket_keys = list(self.redis.scan_iter(BUCKET + "*"))
         lease_keys = list(self.redis.scan_iter(LEASE + "*"))
         cap_keys = list(self.redis.scan_iter(CAP + "*"))
