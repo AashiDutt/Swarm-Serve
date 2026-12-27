@@ -6,6 +6,24 @@ from pathlib import Path
 PROM = {"type": "prometheus", "uid": "prometheus"}
 
 METRIC_NAMES = {
+    "experiment": (
+        "orch_ttft_seconds",
+        "orch_ttft_cv2",
+        "orch_gateway_queue_depth",
+        "orch_gateway_queue_seats_held",
+        "orch_gateway_queue_wait_seconds_total",
+        "orch_gateway_queue_admitted_total",
+        "orch_gateway_queue_expired_total",
+        "orch_shed_total",
+        "orch_answers_total",
+        "orch_parse_ok_total",
+        "orch_needs_human_total",
+        "orch_prefix_ghost_total",
+        "vllm:time_to_first_token_seconds",
+        "vllm:num_requests_waiting",
+        "vllm:gpu_prefix_cache_hits",
+        "vllm:gpu_prefix_cache_queries",
+    ),
     "harness": (
         "orch_capacity_lease_total",
         "orch_capacity_reserved_tokens",
@@ -114,6 +132,9 @@ METRIC_NAMES = {
         "DCGM_FI_DEV_GPU_UTIL",
         "DCGM_FI_DEV_FB_USED",
         "DCGM_FI_DEV_POWER_USAGE",
+        "DCGM_FI_PROF_SM_ACTIVE",
+        "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE",
+        "DCGM_FI_PROF_DRAM_ACTIVE",
     ),
     "errors": (
         "orch_requests_total",
@@ -451,9 +472,23 @@ def cluster() -> dict:
                 h=8,
                 unit="decbytes",
             ),
-            _panel(8, "DCGM GPU util %", "DCGM_FI_DEV_GPU_UTIL", legend="H100 {{UUID}}", x=0, y=22, w=8, h=8, unit="percent"),
-            _panel(9, "DCGM framebuffer used", "DCGM_FI_DEV_FB_USED * 1024 * 1024", legend="H100 FB used", x=8, y=22, w=8, h=8, unit="decbytes"),
-            _panel(10, "DCGM power", "DCGM_FI_DEV_POWER_USAGE", legend="H100 power", x=16, y=22, w=8, h=8, unit="watt"),
+            # DCGM_FI_DEV_GPU_UTIL is the share of time ANY kernel was
+            # resident. Decode is memory bound, so it reads near 100% while
+            # the SMs are mostly idle waiting on HBM. Reading it as "the GPU
+            # is busy" is the trap, so it is kept and labelled rather than
+            # removed: a panel that lies is worse than no panel, and a panel
+            # that says how it lies is better than both.
+            _panel(8, "DCGM GPU util % (saturates in decode - do not read as busy)",
+                   "DCGM_FI_DEV_GPU_UTIL", legend="{{UUID}}", x=0, y=22, w=8, h=8, unit="percent"),
+            _panel(9, "DCGM framebuffer used", "DCGM_FI_DEV_FB_USED * 1024 * 1024", legend="FB used", x=8, y=22, w=8, h=8, unit="decbytes"),
+            _panel(10, "DCGM power", "DCGM_FI_DEV_POWER_USAGE", legend="power", x=16, y=22, w=8, h=8, unit="watt"),
+            # What actually says whether the card is working, and at what.
+            _panel(11, "SM active (the honest utilisation)",
+                   "DCGM_FI_PROF_SM_ACTIVE", legend="{{UUID}}", x=0, y=30, w=8, h=8, unit="percentunit"),
+            _panel(12, "Tensor pipe active (prefill shows here, decode does not)",
+                   "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE", legend="{{UUID}}", x=8, y=30, w=8, h=8, unit="percentunit"),
+            _panel(13, "DRAM active (decode shows HERE)",
+                   "DCGM_FI_PROF_DRAM_ACTIVE", legend="{{UUID}}", x=16, y=30, w=8, h=8, unit="percentunit"),
         ],
         ["class6", "cluster", "dcgm"],
     )
@@ -653,7 +688,112 @@ def harness() -> dict:
     )
 
 
+def experiment() -> dict:
+    """The Part 5 story on one screen: our cost, our queue, usable answers.
+
+    Everything here is a series vLLM cannot produce. The engine's own
+    dashboard starts after admit, place and queue, counts a reply nobody
+    could act on as a success, and has no idea the gateway refused anything.
+    """
+    return _dash(
+        "class6-experiment",
+        "Class 6 / The experiment (Part 5)",
+        [
+            # --- our own TTFT, split -------------------------------------
+            _panel(
+                1,
+                "OUR p99 TTFT by span (vLLM's own starts after all three)",
+                'histogram_quantile(0.99, sum by (le, stage) (rate(orch_ttft_seconds_bucket[5m])))',
+                legend="{{stage}}",
+                x=0, y=0, w=12, h=9, unit="s",
+            ),
+            _panel(
+                2,
+                "The engine's TTFT, for comparison",
+                'histogram_quantile(0.99, sum by (le) (rate(vllm:time_to_first_token_seconds_bucket[5m])))',
+                legend="vllm p99",
+                x=12, y=0, w=12, h=9, unit="s",
+            ),
+            # --- burstiness ----------------------------------------------
+            _panel(
+                3,
+                "Cv2 of TTFT (above 1 the queue is burstier than Poisson)",
+                "orch_ttft_cv2",
+                x=0, y=9, w=8, h=7,
+            ),
+            # --- the two queues ------------------------------------------
+            _panel(
+                4,
+                "OUR queue, per worker",
+                "orch_gateway_queue_depth",
+                legend="{{pod}}",
+                x=8, y=9, w=8, h=7,
+                extra=[("orch_gateway_queue_seats_held", "seats held {{pod}}")],
+            ),
+            _panel(
+                5,
+                "The ENGINE's waiting set, per worker",
+                "vllm:num_requests_waiting",
+                legend="{{model_name}}",
+                x=16, y=9, w=8, h=7,
+            ),
+            # --- refusals -------------------------------------------------
+            _panel(
+                6,
+                "Refusals by reason",
+                "sum by (reason) (rate(orch_shed_total[5m]))",
+                legend="{{reason}}",
+                x=0, y=16, w=12, h=8,
+            ),
+            _panel(
+                7,
+                "Mean wait in our queue",
+                "sum(rate(orch_gateway_queue_wait_seconds_total[5m]))"
+                " / clamp_min(sum(rate(orch_gateway_queue_admitted_total[5m])), 1)",
+                legend="mean wait",
+                x=12, y=16, w=6, h=8, unit="s",
+            ),
+            _panel(
+                8,
+                "Expired in our queue",
+                "sum(rate(orch_gateway_queue_expired_total[5m]))",
+                legend="timeout_queue",
+                x=18, y=16, w=6, h=8,
+            ),
+            # --- served versus usable -------------------------------------
+            _panel(
+                9,
+                "Served, and usable. The gap is the point",
+                "sum(rate(orch_answers_total[5m]))",
+                legend="answers",
+                x=0, y=24, w=12, h=8,
+                extra=[
+                    ("sum(rate(orch_parse_ok_total[5m]))", "parse_ok"),
+                    ("sum(rate(orch_needs_human_total[5m]))", "needs_human"),
+                ],
+            ),
+            _panel(
+                10,
+                "Prefix ghosts (records the pool cannot hold)",
+                "sum(rate(orch_prefix_ghost_total[5m]))",
+                legend="ghosts",
+                x=12, y=24, w=6, h=8,
+            ),
+            _panel(
+                11,
+                "Prefix hit rate, as the ENGINE reports it",
+                "sum(rate(vllm:gpu_prefix_cache_hits[5m]))"
+                " / clamp_min(sum(rate(vllm:gpu_prefix_cache_queries[5m])), 1)",
+                legend="hit rate",
+                x=18, y=24, w=6, h=8, unit="percentunit",
+            ),
+        ],
+        ["class6", "experiment", "part5"],
+    )
+
+
 DASHBOARDS = {
+    "experiment": experiment,
     "overview": overview,
     "gateway": gateway,
     "router": router,

@@ -6,15 +6,25 @@
 # silently never fire. Rate and cap come in as arguments so the arithmetic is
 # visible in the command that ran.
 #
-#   bash cluster/scripts/budget_guard.sh --started-at 1733000000 --rate 2.18 --cap 100 --dry-run
+#   bash cluster/scripts/budget_guard.sh --started-at 1733000000 --rate 1.09 --cap 30 --dry-run
+#
+# The rate is ONE RTX A6000. Read it off the provider's console each run: a
+# guard that computes spend from a stale price fires late and says nothing.
 #
 # Terminating is refused anywhere that is not the GPU box, so a dry run on a
 # laptop can never shut anything down.
 set -euo pipefail
 
 STARTED_AT=""
-RATE_PER_HOUR="2.18"      # one 2-GPU instance = one cluster-hour
-CAP_DOLLARS="100"         # the hard ceiling; the target is 60
+# ONE RTX A6000. The old default of 2.18 was a 2-GPU instance and would
+# have under-counted this run by half, which is the wrong direction for a
+# guard to be wrong in.
+#
+# CHECK THIS AGAINST THE PROVIDER'S CONSOLE BEFORE EACH RUN. The guard
+# computes spend from elapsed time times this number: a stale price makes the
+# cap fire late and silently. It is passed as an argument for that reason.
+RATE_PER_HOUR="1.09"
+CAP_DOLLARS="30"          # the hard stop; the plan's budget is ~14
 WARN_FRACTION="0.8"
 POLL_S="300"
 DRY_RUN="0"

@@ -113,11 +113,19 @@ def test_the_reply_is_judged_and_the_judgement_reaches_the_gateway(stack):
     assert f"orch_parse_ok_total {len(served)}" in text
 
 
+def _at_most(hist, bound: float) -> int:
+    """How many samples fell at or below `bound`. The buckets are not
+    cumulative, so they have to be added up."""
+    return sum(n for b, n in zip(hist.buckets, hist.counts) if b <= bound)
+
+
 def test_our_ttft_is_split_and_is_not_the_engines(stack):
     from app.loadrunner import run
 
     url, gateway, _ = stack
-    run(url=url, swarms=1, turns=1, mode="closed", max_tokens=64)
+    # Two swarms, so there is enough load for the queue to be the thing that
+    # costs, and enough samples that one cold scrape does not set the shape.
+    run(url=url, swarms=2, turns=4, mode="closed", max_tokens=64)
 
     for stage in ("admit", "queue", "engine", "total"):
         assert METRICS.ttft[stage].count > 0, stage
@@ -126,14 +134,27 @@ def test_our_ttft_is_split_and_is_not_the_engines(stack):
     # engine's own histogram starts after all three of ours.
     assert METRICS.ttft["total"].sum >= METRICS.ttft["engine"].sum
 
-    # Admission is NOT uniformly cheap, and the split is what shows it.
-    # Once per SCRAPE_INTERVAL_S per worker, the first request through pays
-    # a synchronous /metrics round trip inside the admit span. The mean is
-    # dominated by those; the typical request is not.
     admit = METRICS.ttft["admit"]
-    assert admit.counts[admit.buckets.index(0.005)] > 0, (
-        "no request was admitted in under 5 ms, so the scrape is not cached"
+    queue = METRICS.ttft["queue"]
+
+    # Admission is cheap for the typical request: the fleet reading is
+    # cached for SCRAPE_INTERVAL_S, so most requests decide off memory.
+    assert _at_most(admit, 0.001) > admit.count / 2, (
+        "most requests should be admitted in under a millisecond; if not,"
+        " the fleet scrape is not being cached"
     )
+
+    # And it has a tail, because the first request after each interval pays
+    # a synchronous /metrics round trip to every worker inside its admit
+    # span. That cost is real and belongs to a real request.
+    assert _at_most(admit, 0.001) < admit.count, (
+        "no request paid for a scrape, so this run did not cross a scrape"
+        " interval and the tail was not exercised"
+    )
+
+    # Under load the wait dominates, not the decision. This is the shape the
+    # project is about: the engine's own TTFT cannot see any of it.
+    assert queue.sum > admit.sum
 
 
 def test_every_call_is_recorded_on_every_path(tmp_path, stack):

@@ -349,7 +349,7 @@
     {
       "id": 8,
       "type": "timeseries",
-      "title": "DCGM GPU util %",
+      "title": "DCGM GPU util % (saturates in decode - do not read as busy)",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -368,7 +368,7 @@
           },
           "expr": "DCGM_FI_DEV_GPU_UTIL",
           "refId": "A",
-          "legendFormat": "H100 {{UUID}}"
+          "legendFormat": "{{UUID}}"
         }
       ],
       "options": {
@@ -412,7 +412,7 @@
           },
           "expr": "DCGM_FI_DEV_FB_USED * 1024 * 1024",
           "refId": "A",
-          "legendFormat": "H100 FB used"
+          "legendFormat": "FB used"
         }
       ],
       "options": {
@@ -456,7 +456,7 @@
           },
           "expr": "DCGM_FI_DEV_POWER_USAGE",
           "refId": "A",
-          "legendFormat": "H100 power"
+          "legendFormat": "power"
         }
       ],
       "options": {
@@ -474,6 +474,138 @@
             "lineWidth": 1
           },
           "unit": "watt"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "SM active (the honest utilisation)",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 30
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "DCGM_FI_PROF_SM_ACTIVE",
+          "refId": "A",
+          "legendFormat": "{{UUID}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Tensor pipe active (prefill shows here, decode does not)",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 30
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "DCGM_FI_PROF_PIPE_TENSOR_ACTIVE",
+          "refId": "A",
+          "legendFormat": "{{UUID}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "DRAM active (decode shows HERE)",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 30
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "DCGM_FI_PROF_DRAM_ACTIVE",
+          "refId": "A",
+          "legendFormat": "{{UUID}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 1
+          },
+          "unit": "percentunit"
         },
         "overrides": []
       }

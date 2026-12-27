@@ -1,0 +1,114 @@
+# Alerts for the failures this project is about.
+#
+# Deliberately NOT here: "GPU utilisation is high", "error rate above 1%",
+# "p99 above 2s". Those fire on every busy system and say nothing about what
+# is wrong. Each rule below names a failure the serving dashboard cannot see.
+#
+# Load with: kubectl apply -f alerts.yaml  (kube-prometheus-stack picks up
+# any PrometheusRule carrying the release label).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: tinyharness-serving
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: tinyharness.serving
+      interval: 30s
+      rules:
+
+        # 1. Served, but nobody could act on it.
+        #
+        # Every other series counts these as successes: status 200, tokens
+        # produced, TTFT measured. The run is healthy and the work is not
+        # getting done. This is the alert nobody writes.
+        - alert: AnswersNeedAHuman
+          expr: |
+            sum(rate(orch_needs_human_total[10m]))
+              / clamp_min(sum(rate(orch_answers_total[10m])), 1) > 0.20
+          for: 10m
+          labels:
+            severity: warning
+            layer: application
+          annotations:
+            summary: "More than a fifth of served replies need a person"
+            description: >-
+              The serving stack is fine. parse_ok and needs_human say the
+              answers are not usable, which no status code will tell you.
+
+        # 2. A straggler, while the average still looks healthy.
+        #
+        # One rank slow ruins the tail of everything routed to it and barely
+        # moves the mean. p99_spread is the gateway refusing on that signal.
+        - alert: ReplicaStraggler
+          expr: sum(rate(orch_shed_total{reason="p99_spread"}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            layer: engine
+          annotations:
+            summary: "One replica is far slower than the rest"
+            description: >-
+              tail_spread put the slowest worker's recent mean TTFT more than
+              three times above the median of the others. Check that worker
+              before adding capacity: the fleet is not short of room.
+
+        # 3. The belief about the prefix cache is wrong.
+        #
+        # The router sends work to a worker because it thinks that worker
+        # holds the prefix. Ghosts mean it does not, so the "cheap" placement
+        # pays a full prefill and the tail grows for no visible reason.
+        - alert: PrefixBeliefIsGhosting
+          expr: sum(rate(orch_prefix_ghost_total[10m])) > 0.1
+          for: 15m
+          labels:
+            severity: info
+            layer: router
+          annotations:
+            summary: "Prefix records are being dropped as unholdable"
+            description: >-
+              The control plane believed more cached tokens than the measured
+              KV pool can hold. Compare orch_sticky_total against
+              vllm:gpu_prefix_cache_hits: if sticky routing is rising while
+              the engine's hit rate is not, the router is chasing ghosts.
+
+        # 4. Our own queue is the problem, not the engine's.
+        #
+        # Two queues, two owners. If ours is deep and the engine's is not,
+        # the gateway is the bottleneck and more GPU will not help.
+        - alert: GatewayQueueIsTheBottleneck
+          expr: |
+            sum(orch_gateway_queue_depth) > 10
+              and sum(vllm:num_requests_waiting) < 2
+          for: 5m
+          labels:
+            severity: warning
+            layer: gateway
+          annotations:
+            summary: "Requests are waiting at the gateway while the engines idle"
+            description: >-
+              Seats, admission or placement are holding work back that the
+              engines have room for. Check ORCH_SEATS against the engine's
+              own max_num_seqs before suspecting the GPU.
+
+        # 5. The DCGM trap, as an alert.
+        #
+        # DCGM_FI_DEV_GPU_UTIL is the share of time any kernel was resident.
+        # Decode is memory bound, so it sits near 100% while the SMs wait on
+        # HBM. When DRAM is busy and the SMs are not, the card is not short
+        # of compute and a bigger GPU will not fix the latency.
+        - alert: DecodeIsMemoryBound
+          expr: |
+            avg(DCGM_FI_PROF_DRAM_ACTIVE) > 0.5
+              and avg(DCGM_FI_PROF_SM_ACTIVE) < 0.3
+          for: 10m
+          labels:
+            severity: info
+            layer: device
+          annotations:
+            summary: "The card is waiting on memory, not computing"
+            description: >-
+              GPU_UTIL will be reading near 100%. It is measuring the wrong
+              thing. Batch harder or cut KV bytes per token; more FLOPS will
+              not help.

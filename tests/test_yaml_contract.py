@@ -36,8 +36,10 @@ def test_yaml_lives_with_the_owner() -> None:
         "grafana-values.yaml",
         "prometheus-values.yaml",
         "dcgm-exporter.yaml",
+        "alerts.yaml",
     }
     assert {p.stem for p in (K8S / "observability" / "dashboards").glob("*.json")} == {
+        "experiment",
         "overview",
         "gateway",
         "router",
