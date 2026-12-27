@@ -262,3 +262,31 @@ def test_a_hung_up_client_does_not_raise():
     stream = SSEStream(Broken(), model="m")
     stream.send("x")
     stream.finish({"choices": [{"finish_reason": "stop"}]})
+
+
+def test_cv2_follows_the_phase_and_not_the_whole_session():
+    """A lifetime list across a phase change measures the CHANGE.
+
+    A dry run drove three load levels through one gateway and read
+    Cv2 = 3.45 from the lifetime samples while each phase on its own was
+    between 0.3 and 1.3. The window is what stops that.
+    """
+    from control.gateway.metrics import CV2_WINDOW
+
+    m = Metrics()
+    for _ in range(CV2_WINDOW):          # a fast phase
+        m.observe_ttft("total", 0.1)
+    for _ in range(CV2_WINDOW):          # then a slow one
+        m.observe_ttft("total", 5.0)
+    # The fast phase has fallen out of the window, so what is left is the
+    # slow phase's own spread, which is none.
+    assert m.ttft_cv2() == pytest.approx(0.0, abs=1e-9)
+
+
+def test_the_window_is_bounded():
+    from control.gateway.metrics import CV2_WINDOW
+
+    m = Metrics()
+    for i in range(CV2_WINDOW * 3):
+        m.observe_ttft("total", 0.1 + i * 1e-6)
+    assert len(m.ttft_samples) == CV2_WINDOW

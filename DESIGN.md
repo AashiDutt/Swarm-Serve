@@ -75,7 +75,40 @@ Steps 2 to 7 of the build order are done. Everything below ran against two
 
 **The gate: 25 agents, five swarms, open arrivals.** 75 turns, 75 served, 0
 refused, 0 failed, every reply judged and usable. Nothing was lost on any
-path. 414 tests pass.
+path.
+
+Run twice. The second time through the real command line - two
+`fake_vllm.py` processes, `python -m control.gateway.serve`, `python -m
+app.loadrunner`, `python -m control.observability.analyse`, and the Part 5
+notebook executed end to end - rather than through an in-process harness.
+That rehearsal found four things the in-process version did not:
+
+1. **56% of engine calls were wasted.** The router picked prefill and decode
+   independently from the same pool, so about half of all requests warmed one
+   worker and generated on the other: the warm thrown away, the prompt
+   prefilled twice. 210 engine generations for 135 requests. Two co-located
+   workers are not a disaggregated pair, and `Router.colocated()` now says
+   so. After the fix: 135 for 135.
+2. **82% of requests went to one of the two engines,** every tenant pinned to
+   it. `_sticky` returned the first qualifying worker in pool order, which is
+   a list index and not a decision, and each win recorded the prefix again so
+   the pin was permanent. This is the 88% sticky rate the class 6 run saw.
+   It now picks the least loaded holder. After the fix: 86 / 49.
+3. **`orch_ttft_cv2` read 3.45 across a session** whose phases were each
+   between 0.3 and 1.9. A lifetime sample list measures the difference
+   between phases, not the burstiness inside one. It is now a sliding window
+   of 512, and the per-run figure from `analyse` is the authoritative one.
+4. **The notebook could not import the project,** and its queue section read
+   every gauge as zero because a gauge scraped after a phase has ended is
+   zero. It now prints the counters that survive the phase.
+
+**Load is still not even: 86 / 49 after the fix.** With five tenants and
+prefix affinity, the split follows wherever each tenant's first request
+landed, and three of five landed on the same worker. Engine-0's queue made
+requests wait 27.5 ms on average while engine-1's queue never waited at all.
+Whether the escape valve opens under real load is a GPU question.
+
+414 tests pass.
 
 **Measured spans, two swarms against stubs:**
 

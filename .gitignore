@@ -15,3 +15,12 @@ metrics/traces/*.jsonl
 metrics/*.json
 metrics/scrapes/*.jsonl
 metrics/arms/*.jsonl
+
+# Dry-run and run artefacts. Produced by cluster/scripts/fake_vllm.py on a
+# laptop as readily as by a real engine on a GPU, and nothing in the file
+# itself says which. A stub result committed here would be read later as a
+# measurement, which is the one mistake this project cannot afford.
+# The summary of what a run showed belongs in DESIGN.md, with its provenance.
+results/
+logs/
+control/traces/

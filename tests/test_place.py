@@ -226,3 +226,95 @@ def test_the_ghost_counter_is_exported():
     METRICS.inc_prefix_ghost(3)
     assert "orch_prefix_ghost_total 3" in METRICS.render()
     METRICS.reset()
+
+
+# ------------------------------------------- one worker, or two sets of them
+
+def _pool(*ids):
+    from control.router.pools import FakeWorker
+
+    return [FakeWorker(i, kv_capacity=1_000_000) for i in ids]
+
+
+def test_two_workers_on_one_card_are_not_a_disaggregated_pair():
+    shared = _pool("a", "b")
+    assert R.Router(shared, shared).colocated()
+    assert R.Router(shared, list(reversed(shared))).colocated()
+
+
+def test_two_separate_fleets_are():
+    assert not R.Router(_pool("a", "b"), _pool("c", "d")).colocated()
+
+
+def test_a_colocated_request_uses_one_worker_for_both_phases():
+    """Picking each phase separately sent half of all requests to a warm on
+    one worker and a generation on the other: the warm thrown away, the
+    prompt prefilled twice. A dry run measured 56% extra engine calls."""
+    shared = _pool("a", "b")
+    router = R.Router(shared, shared)
+    for i in range(20):
+        handoff = router.place(_req(id=f"r{i}", prefix_hash=None))
+        assert handoff.prefill is handoff.decode
+
+
+def test_a_disaggregated_fleet_still_splits():
+    """The split path is right when the pools really are different machines."""
+    router = R.Router(_pool("p0"), _pool("d0"))
+    handoff = router.place(_req())
+    assert handoff.prefill.id == "p0"
+    assert handoff.decode.id == "d0"
+
+
+def test_a_forced_hop_still_splits():
+    """force_phase means the caller is exercising the KV hop on purpose."""
+    shared = _pool("a", "b")
+    router = R.Router(shared, shared)
+    seen = {
+        (h.prefill.id, h.decode.id)
+        for h in (router.place(_req(id=f"r{i}", force_phase=True)) for i in range(30))
+    }
+    assert any(p != d for p, d in seen)
+
+
+# ------------------------------------------------- sticky, without the pin
+
+def test_sticky_picks_the_least_loaded_holder_not_the_first_one():
+    """It used to return the first match in pool order, which is a list
+    index and not a decision. A dry run put 82% of requests on one of two
+    engines with every tenant pinned to it."""
+    from control.gateway.types import Snapshot
+
+    router = R.Router([], [])
+    busy = Snapshot(pod_id="a", age_s=0.0, prefix_tokens={"t:p": 1_000},
+                    tokens_in_flight=4, waiting=4, running=0, kv_free_ratio=0.5)
+    idle = Snapshot(pod_id="b", age_s=0.0, prefix_tokens={"t:p": 1_000},
+                    tokens_in_flight=0, waiting=0, running=0, kv_free_ratio=0.9)
+    workers = _pool("a", "b")
+    eligible = [(workers[0], busy), (workers[1], idle)]
+    assert router._sticky(eligible, _req(prefix_hash="t:p")).id == "b"
+
+
+def test_affinity_still_beats_an_idle_worker_that_lacks_the_prefix():
+    """Spreading load is not the goal; spreading it among HOLDERS is."""
+    from control.gateway.types import Snapshot
+
+    router = R.Router([], [])
+    holder = Snapshot(pod_id="a", age_s=0.0, prefix_tokens={"t:p": 1_000},
+                      tokens_in_flight=4, waiting=4, running=0, kv_free_ratio=0.5)
+    stranger = Snapshot(pod_id="b", age_s=0.0, prefix_tokens={},
+                        tokens_in_flight=0, waiting=0, running=0, kv_free_ratio=0.9)
+    workers = _pool("a", "b")
+    assert router._sticky(
+        [(workers[0], holder), (workers[1], stranger)], _req(prefix_hash="t:p")
+    ).id == "a"
+
+
+def test_a_busy_holder_releases_the_pin():
+    """Above tau the escape valve opens and the ordinary scorers decide."""
+    from control.gateway.types import Snapshot
+
+    router = R.Router([], [])
+    swamped = Snapshot(pod_id="a", age_s=0.0, prefix_tokens={"t:p": 1_000},
+                       tokens_in_flight=99, waiting=99, running=0, kv_free_ratio=0.2)
+    workers = _pool("a")
+    assert router._sticky([(workers[0], swamped)], _req(prefix_hash="t:p")) is None

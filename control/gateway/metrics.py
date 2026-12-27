@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from typing import Iterable
 
 from control.gateway.types import Snapshot
@@ -35,6 +35,11 @@ LATENCY_BUCKETS = (
     10.0,
     30.0,
 )
+
+#: How many recent TTFT samples back orch_ttft_cv2. Wide enough that one
+#: slow turn does not move it, narrow enough that it follows the phase being
+#: run rather than averaging a whole session together.
+CV2_WINDOW = 512
 
 STAGES = ("gateway", "pick", "local", "overflow", "e2e")
 
@@ -199,10 +204,18 @@ class Metrics:
         self.ttft: dict[str, Histogram] = {
             stage: Histogram(TTFT_BUCKETS) for stage in TTFT_STAGES
         }
-        # Raw total-TTFT samples, kept so that the notebook can compute a
-        # squared coefficient of variation. A histogram cannot give Cv2 back:
-        # the bucket edges have already thrown the spread away.
-        self.ttft_samples: list[float] = []
+        # Raw total-TTFT samples, kept so that Cv2 can be computed at all:
+        # a histogram cannot give it back, because the bucket edges have
+        # already thrown the spread away.
+        #
+        # A SLIDING WINDOW, not the whole run. A dry run that drove three
+        # load levels through one gateway read Cv2 = 3.45 from the lifetime
+        # list while each phase on its own was between 0.3 and 1.3. That
+        # number was measuring the difference between the phases, not the
+        # burstiness within any of them. The authoritative per-phase figure
+        # comes from control.observability.analyse over that phase's own
+        # artefact; this gauge is for watching one phase as it runs.
+        self.ttft_samples: deque[float] = deque(maxlen=CV2_WINDOW)
         self.replicas: dict[str, list[Snapshot]] = {"prefill": [], "decode": []}
         # Our queues, one row per worker: (depth, held, admitted, expired,
         # wait_seconds). Read from the gateway's QueueSet at scrape time.
@@ -276,9 +289,7 @@ class Metrics:
             self.ttft[stage] = Histogram(TTFT_BUCKETS)
         self.ttft[stage].observe(seconds)
         if stage == "total":
-            # Bounded: a long run must not grow this without limit.
-            if len(self.ttft_samples) < 50_000:
-                self.ttft_samples.append(max(0.0, float(seconds)))
+            self.ttft_samples.append(max(0.0, float(seconds)))
 
     def ttft_cv2(self) -> float:
         """Squared coefficient of variation of total TTFT.
@@ -447,8 +458,10 @@ class Metrics:
             first = False
         lines += [
             "# HELP orch_ttft_cv2 Squared coefficient of variation of total"
-            " TTFT. Above 1 the queue is burstier than Poisson, and the"
-            " latency multiplier at a given utilisation is worse than 1/(1-p)",
+            " TTFT over the last 512 requests. Above 1 the queue is burstier"
+            " than Poisson and the latency multiplier at a given utilisation"
+            " is worse than 1/(1-p). A sliding window: across a phase change"
+            " a lifetime figure measures the change, not the burstiness",
             "# TYPE orch_ttft_cv2 gauge",
             f"orch_ttft_cv2 {self.ttft_cv2()}",
             "# TYPE orch_replica_healthy gauge",

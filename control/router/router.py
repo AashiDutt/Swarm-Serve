@@ -141,10 +141,40 @@ class Router:
 
     plan = staticmethod(plan_replicas)
 
+    def colocated(self) -> bool:
+        """True when the two pools are the same workers.
+
+        Prefill/decode disaggregation means two SETS of engines with a KV
+        transfer between them. Two vLLM workers co-located on one card are
+        not that: there is no transfer to make, and the "hop" between them
+        would be fiction.
+        """
+        return {w.id for w in self.prefill} == {w.id for w in self.decode}
+
     def place(self, req: Request) -> Handoff | Shed:
 
         if not req.force_phase and os.environ.get("LAB_SPLIT", "phase") == "capability":
             return self._place_capability(req)
+
+        if not req.force_phase and self.colocated():
+            # One worker for both phases.
+            #
+            # Picking prefill and decode independently from the SAME pool
+            # sends about half of all requests to a warm on one worker and a
+            # generation on the other. The warm is thrown away and the
+            # generating worker prefills the whole prompt from scratch, so
+            # the request pays for prefill twice. A dry run measured 210
+            # engine generations for 135 requests: 56% overhead, all of it
+            # compute, on the phase that is compute bound.
+            #
+            # The split path below is kept for a genuinely disaggregated
+            # deployment, where the two pools are different machines and the
+            # KV hop is real.
+            picked = self.pick(self.prefill, PREFILL_SCORERS, req)
+            if isinstance(picked, Shed):
+                return picked
+            return Handoff(prefill=picked, decode=picked)
+
         p = self.pick(self.prefill, PREFILL_SCORERS, req)
         if isinstance(p, Shed):
             return p
@@ -249,8 +279,25 @@ class Router:
         return allowed
 
     def _sticky(self, eligible: Sequence[tuple[Worker, Snapshot]], req: Request) -> Worker | None:
+        """The least loaded worker that already holds this request's prefix.
+
+        It used to return the FIRST worker in pool order that qualified.
+        With more than one holder that is not a routing decision, it is a
+        list index: the same worker won every time, the others stayed cold,
+        and the pin was permanent because each win recorded the prefix again.
+
+        A dry run with two workers and five tenants put 82% of requests on
+        one engine and 8% on the other, with every tenant pinned to the same
+        one. That is the 88% sticky rate the class 6 run saw, from the same
+        cause.
+
+        Affinity is still honoured: a worker that does NOT hold the prefix is
+        never chosen here, whatever its load. What changes is which holder
+        wins when there is more than one.
+        """
         if not req.prefix_hash or req.prompt_tokens <= 0:
             return None
+        holders: list[tuple[Worker, Snapshot]] = []
         for worker, snap in eligible:
             if snap.prefix_tokens is None:
                 continue
@@ -261,8 +308,10 @@ class Router:
             if in_flight is None:
                 continue
             if in_flight < self.tau:
-                return worker
-        return None
+                holders.append((worker, snap))
+        if not holders:
+            return None
+        return min(holders, key=lambda ws: (_engine_load(ws[1]), ws[0].id))[0]
 
     def _score(self, snap: Snapshot, req: Request, scorers: Sequence[Scorer]) -> float:
         total = 0.0
