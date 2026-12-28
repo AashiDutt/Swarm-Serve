@@ -62,12 +62,24 @@ the design asks for.
 
 **[laptop]**
 
-The key is world-readable, so `ssh` will refuse it, and `*.pem` is not
-ignored in the `jigglypuff-code` repository, so one `git add -A` there would
-publish it.
+Both halves of this are already done, so this step only confirms them. Check
+rather than repeat: the `printf` this step used to carry appends
+unconditionally, and running it twice duplicated the rules once already.
 
-    chmod 600 ~/Desktop/jigglypuff-code/ABI-COURSE.pem
-    printf '\n*.pem\n*.key\n' >> ~/Desktop/jigglypuff-code/.gitignore
+    ls -l ~/.ssh/ABI-COURSE.pem
+    cd ~/Desktop/jigglypuff-code && git check-ignore -v some-key.pem
+
+Want `-rw-------` from the first, and a rule from the second. If either is
+missing, add what is missing and nothing else:
+
+    chmod 600 ~/.ssh/ABI-COURSE.pem
+    grep -qxF '*.pem' ~/Desktop/jigglypuff-code/.gitignore \
+      || printf '\n*.pem\n*.key\n' >> ~/Desktop/jigglypuff-code/.gitignore
+
+The key lives in `~/.ssh/`, not beside the code. A private key in a working
+tree is one `git add -f`, or one repository that does not ignore `*.pem`,
+away from being published. Moving it costs nothing: the path is not part of
+the key, and Lambda registers the public half against the account.
 
 ### 0.2 Rotate the exposed credentials
 
@@ -110,7 +122,7 @@ has one.
 
     cd ~/Desktop/tinyharness-lab
     cat > .env <<'EOF'
-    LAMBDA_SSH_KEY=/Users/aashidutt/Desktop/jigglypuff-code/ABI-COURSE.pem
+    LAMBDA_SSH_KEY=/Users/aashidutt/.ssh/ABI-COURSE.pem
     LAMBDA=ubuntu@PUT_THE_IP_HERE
     LAMBDA_CLOUD_API_KEY=
     LAMBDA_INSTANCE_ID=
@@ -138,7 +150,7 @@ There are two candidates on this laptop and they are different keys. Only
 the one registered in Lambda will let you in, and `.env` must point at that
 one. Compare these fingerprints against Lambda's **SSH keys** page:
 
-    ssh-keygen -lf ~/Desktop/jigglypuff-code/ABI-COURSE.pem
+    ssh-keygen -lf ~/.ssh/ABI-COURSE.pem
     ssh-keygen -lf ~/.ssh/id_ed25519_lambda
 
 | key | fingerprint |
@@ -149,15 +161,14 @@ one. Compare these fingerprints against Lambda's **SSH keys** page:
 Neither registered? Register one, following `class5/README.md` steps 1 and 2
 in the course repository. The public line to paste comes from:
 
-    ssh-keygen -y -f ~/Desktop/jigglypuff-code/ABI-COURSE.pem
+    ssh-keygen -y -f ~/.ssh/ABI-COURSE.pem
 
 Then set `LAMBDA_SSH_KEY` in `.env` to whichever one Lambda lists. Both are
 already mode 0600, which `ssh` requires.
 
 **Or let Lambda generate one at launch.** The console offers this, and it
 downloads a `.pem` once - there is no second chance to download it, and
-Lambda cannot show it again. `ABI-COURSE.pem` almost certainly arrived this
-way. Three things to do with it, in order:
+Lambda cannot show it again. Three things to do with it, in order:
 
     mv ~/Downloads/THE_NEW_KEY.pem ~/.ssh/
     chmod 600 ~/.ssh/THE_NEW_KEY.pem
@@ -532,9 +543,13 @@ agents fail it, add two swarms at a time up to 45, and report the count used.
 
 From the laptop:
 
-    cd ~/Desktop/tinyharness-lab && rsync -av \
-      -e "ssh -i ~/Desktop/jigglypuff-code/ABI-COURSE.pem" \
-      ubuntu@PUT_THE_IP_HERE:~/tinyharness-lab/results/ results/
+    cd ~/Desktop/tinyharness-lab
+    set -a && source .env && set +a
+    rsync -av -e "ssh -i $LAMBDA_SSH_KEY" "$LAMBDA":~/tinyharness-lab/results/ results/
+
+Read the key and the host from `.env` rather than typing either. They are
+already correct there, and a second copy of a path in a runbook is a second
+thing to update when the key moves - which is exactly what went wrong here.
 
 ### 6.2 Read every run
 
