@@ -105,8 +105,8 @@ class RunResult:
 #
 # * **Cv2.** A run of identical requests has a workload Cv2 of exactly zero,
 #   so any spread measured is scheduling noise. The queueing result the
-#   project is built on - that the latency multiplier is (1+Cv2)/2 x
-#   1/(1-rho) - needs the variance to come from the WORK, and it is the rare
+#   project is built on - that the latency multiplier is
+#   1 + rho/(1-rho) x (Ca2+Cs2)/2 - needs the variance to come from the WORK, and it is the rare
 #   long request among many short ones that pushes Cv2 past 1. An even split
 #   of two sizes cannot: it tops out at 1 however wide the gap.
 # * **KV pressure.** 341 tokens against an 82,662-token pool never binds. The

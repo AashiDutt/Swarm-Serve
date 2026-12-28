@@ -13,6 +13,15 @@ the three ways the control plane depends on:
 * Back pressure: a bounded number of concurrent generations, so that a
   queue forms and `num_requests_waiting` rises, which is the whole point.
 
+* **Memory**: a prefix cache of 16-token blocks, a KV pool that really fills,
+  a waiting set when it is full, and preemption with recompute when running
+  requests outgrow it.
+* **Disconnects**: a closed client stops the generation and frees its memory.
+
+With `--oracle P` it also plays a coding agent: it calls the tools and, for a
+share P of the bug tasks, writes the known fix. The share is a dial for
+testing the scoring. It says nothing about any model.
+
 It is NOT a model. It returns a fixed patch, slowly. Nothing measured
 through it says anything about answer quality, and the only latency numbers
 it produces are the ones the stub was told to produce.
@@ -21,10 +30,19 @@ it produces are the ones the stub was told to produce.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import random
+import select
+import socket
+import sys
 import threading
 import time
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BLOCK = 16
 
 PATCH = """diff --git a/tabby/table.py b/tabby/table.py
 --- a/tabby/table.py
@@ -35,8 +53,12 @@ PATCH = """diff --git a/tabby/table.py b/tabby/table.py
 """
 
 
+class Gone(Exception):
+    """The client closed the connection."""
+
+
 class Engine:
-    """Seats, a waiting count, and counters shaped like vLLM's."""
+    """Seats, a KV pool, a prefix cache and counters shaped like vLLM's."""
 
     def __init__(
         self,
@@ -45,88 +67,175 @@ class Engine:
         kv_pool_tokens: int,
         prefill_s: float,
         inter_token_s: float,
+        prefix_caching: bool = True,
+        oracle: float | None = None,
     ) -> None:
         self.seats = seats
         self.kv_pool_tokens = kv_pool_tokens
         self.prefill_s = prefill_s
         self.inter_token_s = inter_token_s
-        self._lock = threading.Lock()
-        self._sem = threading.Semaphore(seats)
+        self.prefix_caching = prefix_caching
+        self.oracle = Oracle(oracle) if oracle is not None else None
+        self.started_at = time.time()
+        self._cv = threading.Condition()
+        #: Prefill is one shared resource, so it is done one prompt at a time.
+        self.compute = threading.Lock()
         self.running = 0
         self.waiting = 0
         self.kv_used = 0
-        self.ttft_sum = 0.0
-        self.ttft_count = 0
+        self.preemptions = 0
+        self.aborted = 0
+        self.generation_tokens = 0
+        self.prompt_tokens = 0
+        self.ttft: list[float] = []
         self.itl_sum = 0.0
         self.itl_count = 0
+        self.queue_sum = 0.0
+        self.prefill_sum = 0.0
         self.prefix_queries = 0
         self.prefix_hits = 0
-        self._prefixes: set[str] = set()
+        self._blocks: OrderedDict[str, None] = OrderedDict()
 
-    def enter(self) -> None:
-        with self._lock:
+    def enter(self, tokens: int, gone) -> None:
+        began = time.monotonic()
+        with self._cv:
             self.waiting += 1
-        self._sem.acquire()
-        with self._lock:
-            self.waiting -= 1
+            try:
+                while not (
+                    self.running < self.seats
+                    and (self.kv_used + tokens <= self.kv_pool_tokens or not self.running)
+                ):
+                    self._cv.wait(0.05)
+                    if gone():
+                        self.aborted += 1
+                        raise Gone
+            finally:
+                self.waiting -= 1
             self.running += 1
+            self.kv_used += tokens
+            self.queue_sum += time.monotonic() - began
 
     def leave(self, tokens: int) -> None:
-        with self._lock:
+        with self._cv:
             self.running -= 1
-            self.kv_used = max(0, self.kv_used - tokens)
-        self._sem.release()
+            self.kv_used -= tokens
+            self._cv.notify_all()
 
-    def note_prefix(self, key: str, tokens: int) -> float:
-        """Returns the share of the prompt that was already cached."""
-        with self._lock:
-            self.prefix_queries += 1
-            if key in self._prefixes:
-                self.prefix_hits += 1
-                return 0.9
-            self._prefixes.add(key)
-            return 0.0
+    def grow(self) -> bool:
+        """One more output token. False: the pool is full, so this request is
+        preempted and must compute its prompt again."""
+        with self._cv:
+            self.generation_tokens += 1
+            if self.kv_used + 1 > self.kv_pool_tokens and self.running > 1:
+                self.preemptions += 1
+                return False
+            self.kv_used += 1
+            return True
 
-    def hold(self, tokens: int) -> None:
-        with self._lock:
-            self.kv_used = min(self.kv_pool_tokens, self.kv_used + tokens)
+    def cached(self, text: str) -> int:
+        """Leading prompt tokens already in the cache; then cache the rest."""
+        chars = BLOCK * 4
+        digest, keys = b"", []
+        for i in range(0, len(text) - chars + 1, chars):
+            digest = hashlib.sha256(digest + text[i:i + chars].encode()).digest()
+            keys.append(digest.hex())
+        with self._cv:
+            self.prefix_queries += len(keys) * BLOCK
+            if not self.prefix_caching:
+                return 0
+            n = 0
+            while n < len(keys) and keys[n] in self._blocks:
+                n += 1
+            self.prefix_hits += n * BLOCK
+            for key in keys:
+                self._blocks[key] = None
+                self._blocks.move_to_end(key)
+            while len(self._blocks) * BLOCK > self.kv_pool_tokens:
+                self._blocks.popitem(last=False)
+            return n * BLOCK
 
-    def observe(self, ttft_s: float, itl_s: float, n: int) -> None:
-        with self._lock:
-            self.ttft_sum += ttft_s
-            self.ttft_count += 1
+    def observe(self, ttft_s: float, itl_s: float, n: int, prompt: int) -> None:
+        with self._cv:
+            self.ttft.append(ttft_s)
+            self.prefill_sum += ttft_s
+            self.prompt_tokens += prompt
             self.itl_sum += itl_s * max(0, n - 1)
             self.itl_count += max(0, n - 1)
 
     def metrics(self, model: str) -> str:
-        with self._lock:
-            usage = self.kv_used / self.kv_pool_tokens if self.kv_pool_tokens else 0.0
-            lines = [
-                "# TYPE vllm:num_requests_running gauge",
-                f'vllm:num_requests_running{{model_name="{model}"}} {self.running}',
-                "# TYPE vllm:num_requests_waiting gauge",
-                f'vllm:num_requests_waiting{{model_name="{model}"}} {self.waiting}',
-                "# TYPE vllm:gpu_cache_usage_perc gauge",
-                f'vllm:gpu_cache_usage_perc{{model_name="{model}"}} {usage:.6f}',
-                "# TYPE vllm:gpu_prefix_cache_queries counter",
-                f'vllm:gpu_prefix_cache_queries{{model_name="{model}"}} {self.prefix_queries}',
-                "# TYPE vllm:gpu_prefix_cache_hits counter",
-                f'vllm:gpu_prefix_cache_hits{{model_name="{model}"}} {self.prefix_hits}',
-                "# TYPE vllm:time_to_first_token_seconds histogram",
-                f'vllm:time_to_first_token_seconds_sum{{model_name="{model}"}} {self.ttft_sum}',
-                f'vllm:time_to_first_token_seconds_count{{model_name="{model}"}} {self.ttft_count}',
-                "# TYPE vllm:time_per_output_token_seconds histogram",
-                f'vllm:time_per_output_token_seconds_sum{{model_name="{model}"}} {self.itl_sum}',
-                f'vllm:time_per_output_token_seconds_count{{model_name="{model}"}} {self.itl_count}',
+        with self._cv:
+            label = f'{{model_name="{model}"}}'
+            n = len(self.ttft)
+            values = [
+                ("num_requests_running", self.running),
+                ("num_requests_waiting", self.waiting),
+                ("kv_cache_usage_perc", round(self.kv_used / max(1, self.kv_pool_tokens), 6)),
+                ("num_preemptions_total", self.preemptions),
+                ("prefix_cache_queries_total", self.prefix_queries),
+                ("prefix_cache_hits_total", self.prefix_hits),
+                ("prompt_tokens_total", self.prompt_tokens),
+                ("generation_tokens_total", self.generation_tokens),
+                ("time_to_first_token_seconds_sum", sum(self.ttft)),
+                ("time_to_first_token_seconds_count", n),
+                ("inter_token_latency_seconds_sum", self.itl_sum),
+                ("inter_token_latency_seconds_count", self.itl_count),
+                ("request_queue_time_seconds_sum", self.queue_sum),
+                ("request_queue_time_seconds_count", n),
+                ("request_prefill_time_seconds_sum", self.prefill_sum),
+                ("request_prefill_time_seconds_count", n),
+                ("request_decode_time_seconds_sum", self.itl_sum),
+                ("request_decode_time_seconds_count", n),
+            ]
+            lines = [f"vllm:{name}{label} {value}" for name, value in values]
+            for bound in (0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, "+Inf"):
+                k = n if bound == "+Inf" else sum(t <= bound for t in self.ttft)
+                lines.append(
+                    f'vllm:time_to_first_token_seconds_bucket{{model_name="{model}",le="{bound}"}} {k}'
+                )
+            lines += [
+                f"process_start_time_seconds {self.started_at}",
                 # The pool size. pools.parse_vllm_metrics reads it from here,
                 # because max_model_len is the longest ONE sequence may be and
                 # says nothing about how many tokens the pool holds.
-                "# TYPE vllm:cache_config_info gauge",
-                'vllm:cache_config_info{'
-                f'num_gpu_blocks="{max(1, self.kv_pool_tokens // 16)}",block_size="16"'
+                "vllm:cache_config_info{"
+                f'num_gpu_blocks="{max(1, self.kv_pool_tokens // BLOCK)}",block_size="{BLOCK}"'
                 "} 1",
             ]
         return "\n".join(lines) + "\n"
+
+
+class Oracle:
+    """Plays an agent on this project's own tasks, with a known success rate."""
+
+    def __init__(self, rate: float) -> None:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from app.tasks.dataset import load_tasks
+
+        self.rate = rate
+        self.tasks = load_tasks()
+
+    def turn(self, messages: list[dict]) -> tuple[str, dict] | None:
+        opening = str(messages[1].get("content", "")) if len(messages) > 1 else ""
+        task = next((t for t in self.tasks if t.prompt in opening), None)
+        if task is None:
+            return None
+        step = sum(m.get("role") == "assistant" for m in messages)
+        lucky = random.Random(task.id).random() < self.rate
+        plan: list[tuple[str, dict]] = [("read_file", {"path": f}) for f in task.files[:2]]
+        if task.family == "repo_qa":
+            answer = task.answer if lucky else "unknown"
+            if isinstance(answer, list):
+                # An empty item is a legal answer that a comma list cannot carry.
+                answer = ", ".join(map(str, answer))
+            plan.append(("finish", {"answer": str(answer)}))
+        elif task.breaks and lucky:
+            plan += [("replace", {"path": b.file, "old": b.new, "new": b.old}) for b in task.breaks]
+        else:
+            path = task.files[0]
+            first = (task.repo_path / path).read_text().splitlines()[0]
+            plan.append(("replace", {"path": path, "old": first, "new": first + " "}))
+        plan += [("run_tests", {}), ("finish", {"answer": "done"})]
+        return plan[min(step, len(plan) - 1)]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -137,10 +246,11 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self) -> None:
-        if self.path.split("?", 1)[0] != "/metrics":
+        path = self.path.split("?", 1)[0]
+        if path not in ("/metrics", "/health"):
             self.send_error(404)
             return
-        body = self.engine.metrics(self.model).encode("utf-8")
+        body = b"" if path == "/health" else self.engine.metrics(self.model).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; version=0.0.4")
         self.send_header("Content-Length", str(len(body)))
@@ -155,83 +265,101 @@ class Handler(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(n) or b"{}")
         messages = payload.get("messages") or []
         max_tokens = max(1, int(payload.get("max_tokens") or 16))
-        prompt_chars = sum(len(str(m.get("content", ""))) for m in messages)
-        prompt_tokens = max(1, prompt_chars // 4)
-        # The shared prefix is everything but the last message, as the
-        # gateway's own prefix key defines it.
-        key = json.dumps(messages[:-1], sort_keys=True, default=str)[:4096]
-
+        text = json.dumps(payload.get("tools") or []) + "".join(
+            json.dumps(m, default=str) for m in messages
+        )
+        prompt_tokens = max(1, len(text) // 4)
         engine = self.engine
-        engine.enter()
+        action = engine.oracle.turn(messages) if engine.oracle and payload.get("tools") else None
         try:
-            cached = engine.note_prefix(key, prompt_tokens)
-            engine.hold(prompt_tokens + max_tokens)
-            # Prefill is compute bound and scales with the UNCACHED tokens.
-            uncached = int(prompt_tokens * (1.0 - cached))
-            prefill_s = engine.prefill_s * max(1, uncached) / 1000.0
-            if payload.get("stream"):
-                self._stream(prefill_s, max_tokens, prompt_tokens)
+            engine.enter(prompt_tokens, self._gone)
+        except Gone:
+            return
+        held = prompt_tokens
+        began = time.monotonic()
+        try:
+            cached = engine.cached(text)
+            self._compute(prompt_tokens - cached)
+            ttft = time.monotonic() - began
+            deltas = self._deltas(action, max_tokens, "Count from 1" in text)
+            stream = bool(payload.get("stream"))
+            if stream:
+                self._open()
+            for i, delta in enumerate(deltas):
+                if i:
+                    time.sleep(engine.inter_token_s)
+                if self._gone():
+                    engine.aborted += 1
+                    return
+                if engine.grow():
+                    held += 1
+                else:
+                    self._compute(prompt_tokens)      # preempted: recompute
+                if stream:
+                    self._event({"index": 0, "delta": delta})
+            usage = {
+                "prompt_tokens": prompt_tokens, "completion_tokens": len(deltas),
+                "total_tokens": prompt_tokens + len(deltas),
+                "prompt_tokens_details": {"cached_tokens": cached},
+            }
+            finish = "tool_calls" if action else "stop"
+            engine.observe(ttft, engine.inter_token_s, len(deltas), prompt_tokens)
+            if stream:
+                self._event({"index": 0, "delta": {}, "finish_reason": finish})
+                self._raw("data: " + json.dumps({
+                    "id": "stub", "object": "chat.completion.chunk", "model": self.model,
+                    "choices": [], "usage": usage}) + "\n\n")
+                self._raw("data: [DONE]\n\n")
             else:
-                self._whole(prefill_s, max_tokens, prompt_tokens)
+                content = "".join(d.get("content") or "" for d in deltas)
+                self._whole(content, usage, finish)
         finally:
-            engine.leave(prompt_tokens + max_tokens)
+            engine.leave(held)
 
     # -------------------------------------------------------------- replies
 
-    def _text(self, max_tokens: int) -> str:
-        return PATCH if max_tokens > 8 else "ok"
+    def _compute(self, tokens: int) -> None:
+        with self.engine.compute:
+            time.sleep(self.engine.prefill_s * max(1, tokens) / 1000.0)
 
-    def _stream(self, prefill_s: float, max_tokens: int, prompt_tokens: int) -> None:
-        text = self._text(max_tokens)
-        pieces = [text[i : i + 24] for i in range(0, len(text), 24)][:max_tokens] or ["ok"]
+    def _gone(self) -> bool:
+        try:
+            ready, _, _ = select.select([self.connection], [], [], 0)
+            return bool(ready) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
+
+    def _deltas(self, action: tuple[str, dict] | None, max_tokens: int, long: bool = False) -> list[dict]:
+        """One item per output token, near enough."""
+        if action is None:
+            text = PATCH if max_tokens > 8 else "ok"
+            if long:                       # asked to count: use the whole allowance
+                text = "one two three four five " * max_tokens
+            pieces = [text[i:i + 24] for i in range(0, len(text), 24)][:max_tokens]
+            return [{"content": p} for p in pieces]
+        name, arguments = action
+        raw = json.dumps(arguments)
+        head = {"index": 0, "id": f"call_{time.monotonic_ns()}", "type": "function",
+                "function": {"name": name, "arguments": ""}}
+        return [{"tool_calls": [head]}] + [
+            {"tool_calls": [{"index": 0, "function": {"arguments": raw[i:i + 4]}}]}
+            for i in range(0, len(raw), 4)
+        ]
+
+    def _open(self) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
         self.end_headers()
 
-        started = time.monotonic()
-        time.sleep(prefill_s)
-        ttft = time.monotonic() - started
-        for i, piece in enumerate(pieces):
-            if i:
-                time.sleep(self.engine.inter_token_s)
-            self._event({"index": 0, "delta": {"content": piece}})
-        self._event({"index": 0, "delta": {}, "finish_reason": "stop"})
-        self._raw(
-            "data: "
-            + json.dumps(
-                {
-                    "id": "stub",
-                    "object": "chat.completion.chunk",
-                    "model": self.model,
-                    "choices": [],
-                    "usage": {
-                        "prompt_tokens": prompt_tokens,
-                        "completion_tokens": len(pieces),
-                        "total_tokens": prompt_tokens + len(pieces),
-                    },
-                }
-            )
-            + "\n\n"
-        )
-        self._raw("data: [DONE]\n\n")
-        self.engine.observe(ttft, self.engine.inter_token_s, len(pieces))
-
-    def _whole(self, prefill_s: float, max_tokens: int, prompt_tokens: int) -> None:
-        time.sleep(prefill_s)
-        text = self._text(max_tokens)
+    def _whole(self, text: str, usage: dict, finish: str) -> None:
         body = json.dumps(
             {
-                "id": "stub",
-                "object": "chat.completion",
-                "model": self.model,
-                "choices": [
-                    {"index": 0, "message": {"role": "assistant", "content": text},
-                     "finish_reason": "stop"}
-                ],
-                "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 8,
-                          "total_tokens": prompt_tokens + 8},
+                "id": "stub", "object": "chat.completion", "model": self.model,
+                "choices": [{"index": 0, "finish_reason": finish,
+                             "message": {"role": "assistant", "content": text}}],
+                "usage": usage,
             }
         ).encode("utf-8")
         self.send_response(200)
@@ -239,7 +367,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-        self.engine.observe(prefill_s, self.engine.inter_token_s, 8)
 
     def _event(self, choice: dict) -> None:
         self._raw(
@@ -276,15 +403,23 @@ def serve(
     prefill_ms_per_1k: float = 40.0,
     inter_token_s: float = 0.01,
     model: str = "stub",
+    prefix_caching: bool = True,
+    oracle: float | None = None,
 ) -> ThreadingHTTPServer:
-    Handler.engine = Engine(
+    engine = Engine(
         seats=seats,
         kv_pool_tokens=kv_pool_tokens,
         prefill_s=prefill_ms_per_1k / 1000.0,
         inter_token_s=inter_token_s,
+        prefix_caching=prefix_caching,
+        oracle=oracle,
     )
-    Handler.model = model
-    return Server((host, port), Handler)
+    # A class per server. The engine used to sit on Handler itself, so two
+    # stubs in one process were one engine with two ports.
+    handler = type("StubHandler", (Handler,), {"engine": engine, "model": model})
+    server = Server((host, port), handler)
+    server.engine = engine
+    return server
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -298,6 +433,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prefill-ms-per-1k", type=float, default=40.0)
     parser.add_argument("--inter-token-s", type=float, default=0.01)
     parser.add_argument("--model", default="stub")
+    parser.add_argument("--no-prefix-caching", action="store_true")
+    parser.add_argument("--oracle", type=float, default=None,
+                        help="play a coding agent that fixes this share of the bug tasks")
     args = parser.parse_args(argv)
 
     server = serve(
@@ -305,6 +443,7 @@ def main(argv: list[str] | None = None) -> int:
         kv_pool_tokens=args.kv_pool_tokens,
         prefill_ms_per_1k=args.prefill_ms_per_1k,
         inter_token_s=args.inter_token_s, model=args.model,
+        prefix_caching=not args.no_prefix_caching, oracle=args.oracle,
     )
     print(f"fake vllm on http://{args.host}:{args.port} "
           f"(seats={args.seats}, pool={args.kv_pool_tokens} tokens)", flush=True)

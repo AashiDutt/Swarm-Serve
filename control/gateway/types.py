@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from control.gateway.identity import Identity, from_headers as identity_from_headers
@@ -272,8 +273,12 @@ def request_from_openai(payload: dict, headers: object | None = None) -> Request
     # Without a tokenizer, four characters stand for one token. The property
     # that matters survives: equal leading text gives equal leading blocks.
     units: list = ids if ids is not None else _pseudo_tokens(payload, text)
+    if payload.get("tools") and not _counted[1]:
+        # The estimate read the message text only. Tool schemas and earlier
+        # tool calls are part of the prompt, and on a first turn most of it.
+        _counted = (max(_counted[0], len(units)), False)
     return Request(
-        id=str(payload.get("id") or payload.get("user") or "http"),
+        id=str(payload.get("id") or uuid.uuid4().hex),
         arrival_t=float(payload.get("arrival_t") or 0.0),
         priority=int(payload.get("priority", 1)),
         prompt_tokens=_counted[0],

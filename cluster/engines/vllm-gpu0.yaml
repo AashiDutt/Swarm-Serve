@@ -43,6 +43,12 @@ args:
   #     expressed to vLLM at all.
   enable-prefix-caching: true
   scheduling-policy: priority
+  # The agents call tools. Qwen's own guide names this parser for Qwen3.
+  enable-auto-tool-choice: true
+  tool-call-parser: hermes
+  # Puts `cached_tokens` in every usage block. The gateway checks its prefix
+  # records against it; without it a ghost cannot be seen.
+  enable-prompt-tokens-details: true
   # Reported per request so the gateway stops guessing token counts.
   disable-log-requests: false
 

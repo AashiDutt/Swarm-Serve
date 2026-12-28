@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import os
 import socket
 import time
@@ -88,6 +89,18 @@ def merge_tool_calls(deltas: list[dict]) -> list[dict]:
             call["function"]["name"] = fn["name"]
         call["function"]["arguments"] += fn.get("arguments") or ""
     return [calls[i] for i in sorted(calls)]
+
+
+def _lines(resp: Any, req: Request):
+    """The response's lines. A read broken by our own hang-up is just the end."""
+    try:
+        yield from resp
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        if req.cancel.cancelled():
+            return
+        if isinstance(exc, TimeoutError):
+            raise
+        raise ConnectionError(str(exc)) from exc
 
 
 def _hang_up(resp: Any) -> None:
@@ -408,8 +421,9 @@ class VLLMWorker:
                     req.on_first_token()
 
         req.cancel.on_cancel(lambda: _hang_up(resp))
+        done = False
         with resp:
-            for raw_line in resp:
+            for raw_line in _lines(resp, req):
                 if req.cancel.cancelled():
                     break
                 if time.monotonic() > deadline:
@@ -419,6 +433,7 @@ class VLLMWorker:
                     continue
                 blob = line[5:].strip()
                 if blob == "[DONE]":
+                    done = True
                     break
                 try:
                     chunk = json.loads(blob)
@@ -461,6 +476,10 @@ class VLLMWorker:
 
         if req.cancel.cancelled():
             raise Cancelled(req.id)
+        if not done and finish is None:
+            # The engine died mid-answer. A plain end of stream looks the same
+            # as a short answer, and used to be returned as one.
+            raise ConnectionError(f"{self.id}: the stream ended before the answer did")
         message: dict[str, Any] = {"role": "assistant", "content": "".join(parts)}
         if tool_calls:
             message["tool_calls"] = merge_tool_calls(tool_calls)

@@ -5,6 +5,7 @@ import os
 import select
 import socket
 import threading
+import uuid
 import time
 from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,7 +40,7 @@ def _guard_subject(payload: dict, headers: object | None) -> SimpleNamespace:
     fields are genuinely unknown and stay null rather than being guessed.
     """
     return SimpleNamespace(
-        id=str(payload.get("id") or payload.get("user") or "http"),
+        id=str(payload.get("id") or uuid.uuid4().hex),
         tenant=str(payload.get("tenant") or payload.get("user") or "lab"),
         priority=payload.get("priority"),
         prompt_tokens=None,
@@ -143,6 +144,12 @@ class SSEStream:
             # The caller hung up. Stop writing; the generation is cancelled
             # separately by whoever owns the request.
             self.started = True
+
+    def fail(self, reason: str) -> None:
+        """The answer broke off. The 200 is already sent, so say it in the
+        stream, and leave out [DONE]: a cut answer must not look complete."""
+        self._write(f"data: {json.dumps({'error': {'code': reason}})}\n\n".encode("utf-8"))
+        self.handler.close_connection = True
 
     def finish(self, body: dict) -> None:
         """Close the stream after the generation returns."""
@@ -312,7 +319,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         n = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(n)
-        payload = json.loads(raw or b"{}")
+        try:
+            payload = json.loads(raw or b"{}")
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict):
+            self._json(400, {"error": {"type": "invalid_request_error", "code": "bad_json",
+                                       "message": "the body must be a JSON object"}})
+            return
         if path == "/v1/outcome":
             self._do_outcome(payload)
             return
@@ -362,7 +376,10 @@ class Handler(BaseHTTPRequestHandler):
         if stream is not None and stream.started:
             # Headers and at least one token are already on the wire. The
             # status can no longer change, so close the stream and stop.
-            stream.finish(resp.body)
+            if resp.status == 200:
+                stream.finish(resp.body)
+            else:
+                stream.fail(resp.reason or resp.error or "error")
             return
         if payload.get("stream") and resp.status == 200:
             # Streaming was asked for but no token came through: a fake

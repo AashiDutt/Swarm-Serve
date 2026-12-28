@@ -22,6 +22,7 @@ rented. `--allow-unpinned` refuses to actually exec.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import os
 import shlex
 import sys
@@ -64,6 +65,18 @@ def load_manifest(path: Path) -> dict:
         if key not in data:
             raise LaunchError(f"{path}: no {key!r}")
     return data
+
+
+#: One worker with the memory of two: the same share of the card, the same
+#: total KV pool and the same total seats. Only the number of workers differs.
+def whole_card(profile: object) -> object:
+    return dataclasses.replace(
+        profile,
+        gpu_memory_utilization=round(2 * profile.gpu_memory_utilization, 3),
+        kv_blocks=2 * profile.kv_blocks,
+        kv_pool_tokens=2 * profile.kv_pool_tokens,
+        max_num_seqs=2 * profile.max_num_seqs,
+    )
 
 
 def render(
@@ -133,6 +146,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--engine", required=True, type=Path)
     ap.add_argument("--profile", default="normal")
+    ap.add_argument("--single", action="store_true",
+                    help="one worker with the pool, seats and memory share of both")
+    ap.add_argument("--no-prefix-caching", action="store_true")
     ap.add_argument("--print", dest="show", action="store_true",
                     help="print the command instead of running it")
     ap.add_argument("--allow-unpinned", action="store_true",
@@ -166,6 +182,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    if args.single and profile is not None:
+        profile = whole_card(profile)
     model = (pins_data or {}).get("model", {}).get("repo", "")
     try:
         argv_out = render(manifest, pins=pins_data, profile=profile, model=model)
@@ -176,6 +194,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"# incomplete, for review only:\n# {exc}".replace("\n", "\n# "))
         return 0
 
+    if args.no_prefix_caching:
+        # Leaving the flag out is not enough: caching is on by default.
+        argv_out = [
+            "--no-enable-prefix-caching" if a == "--enable-prefix-caching" else a for a in argv_out
+        ]
     env = environment(manifest, pins_data)
     line = f"CUDA_VISIBLE_DEVICES={env['CUDA_VISIBLE_DEVICES']} " + shlex.join(argv_out)
     if args.show or args.allow_unpinned:

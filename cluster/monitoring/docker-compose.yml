@@ -1,0 +1,49 @@
+# Prometheus, Grafana and the GPU exporter, beside the run.
+#
+#   GPU box:  docker compose -f cluster/monitoring/docker-compose.yml --profile gpu up -d
+#   Mac:      docker compose -f cluster/monitoring/docker-compose.yml \
+#               -f cluster/monitoring/mac.yml up -d
+#
+# On the box everything listens on 127.0.0.1 only. See it through SSH:
+#   ssh -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 ...
+name: capstone-monitoring
+services:
+  prometheus:
+    image: prom/prometheus@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    network_mode: host
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.listen-address=${LISTEN:-127.0.0.1}:9090
+    extra_hosts: ["box:${BOX:-127.0.0.1}"]
+  grafana:
+    image: grafana/grafana@sha256:0615ec4fbd4072004b7d86b46ded63013a74b7d6eb1119273dd89e8fa25c13cf
+    network_mode: host
+    environment:
+      GF_SERVER_HTTP_ADDR: ${LISTEN:-127.0.0.1}
+      # Read-only without a password. There is no admin login to protect.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - ./dashboards:/var/lib/grafana/dashboards:ro
+    extra_hosts: ["box:${BOX:-127.0.0.1}"]
+  dcgm:
+    # The same version as cluster/k8s-config/observability/dcgm-exporter.yaml.
+    image: nvcr.io/nvidia/k8s/dcgm-exporter:3.3.8-3.6.0-ubuntu22.04
+    profiles: [gpu]
+    network_mode: host
+    command: ["-a", "127.0.0.1:9400"]
+    cap_add: [SYS_ADMIN]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+volumes:
+  prometheus:

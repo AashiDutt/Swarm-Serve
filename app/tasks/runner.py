@@ -22,8 +22,6 @@ Neither is an agent. A real run passes a solver that drives the harness.
 from __future__ import annotations
 
 import shutil
-import subprocess
-import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -37,6 +35,7 @@ from app.tasks.dataset import (
     materialise,
     write_acceptance,
 )
+from app.tasks.sandbox import run_pytest
 
 #: A suite that hangs is a failed task, not a stuck run.
 SUITE_TIMEOUT_S = 300.0
@@ -113,19 +112,8 @@ class OracleSolver:
 
 
 def _run_pytest(target: Path, worktree: Path) -> tuple[bool, str]:
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "pytest", str(target), "-q", "-p", "no:cacheprovider"],
-            cwd=worktree,
-            env={"PYTHONPATH": str(worktree), "PATH": "/usr/bin:/bin", "HOME": str(worktree)},
-            capture_output=True,
-            text=True,
-            timeout=SUITE_TIMEOUT_S,
-        )
-    except subprocess.TimeoutExpired:
-        return False, f"timed out after {SUITE_TIMEOUT_S:g}s"
-    tail = (result.stdout or result.stderr).strip().splitlines()
-    return result.returncode == 0, tail[-1] if tail else ""
+    ok, out = run_pytest(target, worktree, SUITE_TIMEOUT_S)
+    return ok, out.splitlines()[-1] if out else ""
 
 
 def run_task(task: Task, solver: Solver, workdir: Path | None = None) -> Outcome:

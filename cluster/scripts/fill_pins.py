@@ -84,8 +84,8 @@ def collect(model: str, max_model_len: int) -> dict[tuple[str, str], object]:
         ("chat_template", "source"): "model",
         ("chat_template", "sha256"):
             hashlib.sha256(str(tok.chat_template).encode()).hexdigest(),
-        # The load runner sends no tools, so no parser is loaded.
-        ("chat_template", "tool_call_parser"): "none",
+        # The same parser both engine manifests name.
+        ("chat_template", "tool_call_parser"): "hermes",
         ("hardware", "gpu_name"): gpu,
         ("hardware", "gpu_memory_mib"): int(memory),
     }

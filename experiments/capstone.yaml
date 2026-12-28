@@ -1,0 +1,74 @@
+# The capstone experiment. One command reads this file:
+#
+#   python benchmarks/run_all.py --config experiments/capstone.yaml --output results/capstone
+#
+# Every run is `reference` with the changes its own entry names, and nothing
+# else. The tasks, their order and their due times are the same in every run.
+
+name: capstone
+
+budget:
+  usd_per_hour: 1.09
+  # No new run starts after this many hours. The proofs and the export are
+  # what is left when time runs out, never what is lost.
+  last_run_starts_h: 3.0
+  # budget_guard.sh enforces the money. This number is only reported.
+  ceiling_usd: 20
+
+reference:
+  engine:
+    # 40% of the KV pool. DESIGN.md Part 1 predicts that 25 agents never fill
+    # the full pool, and an overload experiment without overload shows nothing.
+    profile: constrained
+    workers: 2
+    prefix_caching: true
+  gateway:
+    controls: "on"
+    routing: kv             # or round_robin
+    reserve: adaptive       # or max
+    queue: priority         # or fifo
+  agents:
+    swarms: 5               # x 5 agents. The trial may raise it, for all runs
+    background: 1           # how many of the swarms are batch work
+    adaptive: true          # swarm size follows the load; false = always 5
+    task_every_s: 45        # one new task per swarm
+    arrivals_s: 300         # tasks arrive for this long
+    slo_s: 120              # and each has this long, so a run is 7 minutes
+    seed: 7
+
+# Set from the trial and then frozen: target = factor x the live p95 TTFT of
+# one swarm on the same engines, and never below the floor.
+ttft_target: {factor: 2.0, floor_s: 0.5}
+
+# "No controls" is a plain proxy: round robin, no queue, no refusals, and
+# swarms that always use five agents.
+arms:
+  no_controls: &off
+    gateway: {controls: "off", routing: round_robin}
+    agents: {adaptive: false}
+
+# In the order they run. Runs that share an engine setup are together, and the
+# two main arms go off, on, on, off, so slow drift does not favour one.
+runs:
+  - {id: 1, name: two-workers-low, proves: normal baseline,
+     change: {gateway: {controls: "off", routing: round_robin}, agents: {adaptive: false, swarms: 1, background: 0}}}
+  - {id: 3, name: overload-no-controls-a, proves: overload baseline, change: *off}
+  - {id: 5, name: overload-controls-a, proves: overall improvement, change: {}}
+  - {id: 7, name: round-robin, against: controls, proves: KV-aware routing, change: {gateway: {routing: round_robin}}}
+  - {id: 9, name: maximum-reservation, against: controls, proves: adaptive reservation, change: {gateway: {reserve: max}}}
+  - {id: 10, name: fifo-queue, against: controls, proves: priority and deadline queue, change: {gateway: {queue: fifo}}}
+  - {id: 11, name: fixed-swarm, against: controls, proves: adaptive swarm size, change: {agents: {adaptive: false}}}
+  - {id: 6, name: overload-controls-b, proves: overall improvement, change: {}}
+  - {id: 4, name: overload-no-controls-b, proves: overload baseline, change: *off}
+  - {id: 8, name: no-prefix-caching, against: controls, proves: prefix caching, change: {engine: {prefix_caching: false}}}
+  # The same total pool, seats and share of the card as the two workers.
+  - {id: 2, name: single-worker, against: no-controls, proves: one worker or two,
+     change: {engine: {workers: 1}, gateway: {controls: "off", routing: round_robin}, agents: {adaptive: false}}}
+  # 15% of the pool and nothing to protect it: preemption, on purpose. The
+  # pool is a limit inside vLLM, so this cannot cause a CUDA out-of-memory.
+  - {id: 12, name: severe-pool-no-controls, against: no-controls, proves: preemption under memory pressure,
+     change: {engine: {profile: severe}, gateway: {controls: "off", routing: round_robin}, agents: {adaptive: false}}}
+
+groups:
+  controls: [5, 6]
+  no-controls: [3, 4]

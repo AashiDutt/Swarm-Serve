@@ -76,6 +76,20 @@ class OutputEstimator:
             guess = quantile(seen, QUANTILE)
         return max(1, min(ceiling, max(FLOOR, int(guess * SAFETY + 0.999))))
 
+    def expect(self, req) -> int:
+        """How long the answer will probably be: the median seen so far.
+
+        For deadline checks, in either reserve mode. 0 until there is
+        evidence. Assuming the caller's maximum instead refused every request
+        whose worst case was over its deadline, so no answer was ever seen
+        and the guess could never improve.
+        """
+        with self._lock:
+            seen = self._seen.get(self.key(req))
+            if seen is None or len(seen) < MIN_SAMPLES:
+                return 0
+            return min(int(req.max_new_tokens), int(quantile(seen, 0.5)))
+
     def observe(self, req, output_tokens: int) -> None:
         with self._lock:
             self._seen.setdefault(self.key(req), deque(maxlen=WINDOW)).append(int(output_tokens))

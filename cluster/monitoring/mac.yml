@@ -1,0 +1,14 @@
+# Docker Desktop has no real host network, so publish the ports instead.
+services:
+  prometheus:
+    network_mode: bridge
+    ports: ["127.0.0.1:9090:9090"]
+    extra_hosts: !override ["box:host-gateway"]
+    command: !override
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+  grafana:
+    network_mode: bridge
+    ports: ["127.0.0.1:3000:3000"]
+    environment: {GF_SERVER_HTTP_ADDR: 0.0.0.0}
+    extra_hosts: !override ["box:host-gateway"]

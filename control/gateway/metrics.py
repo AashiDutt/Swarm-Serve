@@ -396,9 +396,10 @@ class Metrics:
         """Squared coefficient of variation of total TTFT.
 
         Cv2 = variance / mean^2. The queueing deck's point is that the latency
-        multiplier at utilisation rho is not 1/(1-rho) but (1+Cv2)/2 x
-        1/(1-rho). At Cv2 = 1 (Poisson) the two agree; above it they do not,
-        which is why a cluster at 80% can be 14x rather than 5x.
+        multiplier at utilisation rho is not 1/(1-rho) but
+        1 + rho/(1-rho) x (Ca2+Cs2)/2, which is why a cluster at 80% can be
+        14x rather than 5x. This number is neither Ca2 nor Cs2: TTFT contains
+        the waiting. It shows spread and must not go into that formula.
 
         Returns 0.0 with fewer than two samples, because one sample has no
         spread and reporting a number for it would be a fabrication.
@@ -583,6 +584,10 @@ class Metrics:
                 lines.append(f'orch_replica_saturating{{{labels}}} {1 if snap.saturating else 0}')
                 if snap.kv_free_ratio is not None:
                     lines.append(f'orch_replica_kv_free_ratio{{{labels}}} {snap.kv_free_ratio}')
+                if snap.kv_capacity_tokens:
+                    lines.append(
+                        f'orch_replica_kv_capacity_tokens{{{labels}}} {snap.kv_capacity_tokens}'
+                    )
                 if snap.tokens_in_flight is not None:
                     lines.append(f'orch_replica_tokens_in_flight{{{labels}}} {snap.tokens_in_flight}')
                 if snap.waiting is not None:

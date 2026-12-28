@@ -260,7 +260,8 @@ class Gateway:
         service = estimate = None
         if fleet.replicas:
             service = estimate = estimate_total(
-                fleet, req.prompt_tokens, req.reserved_output, prefill_rate=self.prefill_rate
+                fleet, req.prompt_tokens, self.estimator.expect(req),
+                prefill_rate=self.prefill_rate,
             )
             if admitting:
                 queues = self.queues.items()

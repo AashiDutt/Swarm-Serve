@@ -78,7 +78,9 @@ class WorkerQueue:
         self.gain = gain
         self.batch_penalty_s = batch_penalty_s
         self._held = 0
-        self._waiting: dict[str, _Item] = {}
+        # Keyed by the item and not by the request id: ids come from clients,
+        # and two that chose the same one would push each other out.
+        self._waiting: dict[int, _Item] = {}
         self._cv = threading.Condition()
         # Counters the metrics page reads. Owned here because this is the
         # only place that knows a request waited rather than arriving to an
@@ -103,12 +105,12 @@ class WorkerQueue:
             batch_penalty_s=self.batch_penalty_s,
         )
 
-    def _first_locked(self, now: float) -> str | None:
+    def _first_locked(self, now: float) -> _Item | None:
         if not self._waiting:
             return None
         return min(
             self._waiting.values(), key=lambda item: (self.key(item, now), item.request_id)
-        ).request_id
+        )
 
     # -------------------------------------------------------------- the wait
 
@@ -154,7 +156,7 @@ class WorkerQueue:
             enqueued_at=start,
         )
         with self._cv:
-            self._waiting[item.request_id] = item
+            self._waiting[id(item)] = item
             try:
                 while True:
                     current = time.time()
@@ -165,7 +167,7 @@ class WorkerQueue:
                         return "timeout_queue"
                     if (
                         self._held < self.seats
-                        and self._first_locked(current) == item.request_id
+                        and self._first_locked(current) is item
                         and (try_take is None or try_take() is not None)
                     ):
                         self._held += 1
@@ -177,7 +179,7 @@ class WorkerQueue:
                         return "timeout_queue"
                     self._cv.wait(timeout=min(POLL_S, max(0.001, item.deadline - current)))
             finally:
-                self._waiting.pop(item.request_id, None)
+                self._waiting.pop(id(item), None)
                 self._cv.notify_all()
 
     def release(self) -> None:

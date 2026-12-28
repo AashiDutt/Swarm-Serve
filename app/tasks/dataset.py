@@ -286,7 +286,9 @@ def materialise(task: Task, destination: Path) -> Path:
     if destination.exists():
         shutil.rmtree(destination)
     shutil.copytree(task.repo_path, destination, ignore=shutil.ignore_patterns(
-        "__pycache__", "*.pyc", ".pytest_cache"
+        "__pycache__", "*.pyc", ".pytest_cache",
+        # Only a user's own folder has these. An agent must not read a secret.
+        ".git", ".env*", ".venv", "venv", "node_modules",
     ))
     for sub in task.breaks:
         target = destination / sub.file

@@ -7,8 +7,9 @@ already thrown the needed information away:
   between bucket edges. With the raw list the number is the number.
 * **Cv2, the squared coefficient of variation.** variance / mean^2. The
   queueing deck's point is that the latency multiplier at utilisation rho is
-  (1 + Cv2)/2 x 1/(1-rho), not 1/(1-rho). At Cv2 = 1 the two agree. Above it
-  they do not, which is how a fleet at 80% reaches 14x rather than 5x.
+  1 + rho/(1-rho) x (Ca2 + Cs2)/2, not 1/(1-rho). At Ca2 = Cs2 = 1 the two
+  agree. Above it they do not, which is how a fleet at 80% reaches 14x
+  rather than 5x.
 * **Served versus usable.** parse_ok and needs_human against the same
   denominator as the status codes, so "99.2% success" can be read next to
   the share of those successes nobody could act on.
@@ -48,15 +49,21 @@ def cv2(values: list[float]) -> float | None:
     return var / (mean * mean)
 
 
-def queue_multiplier(rho: float, c2: float | None) -> float | None:
-    """(1 + Cv2)/2 x 1/(1 - rho). None at or above full utilisation.
+def queue_multiplier(rho: float, cs2: float | None, ca2: float = 1.0) -> float | None:
+    """Response time over service time: 1 + rho/(1 - rho) x (Ca2 + Cs2)/2.
 
-    This is the Kingman approximation for the waiting time, and the reason
-    the plan refuses to call 80% a healthy cluster.
+    The second term is Kingman's approximation of the WAIT, in units of the
+    mean service time. The 1 is the service itself. Ca2 is the spread of the
+    gaps between arrivals (1 for Poisson) and Cs2 that of the service times.
+
+    It assumes one server, first come first served, independent arrivals, and
+    a load near full. A vLLM worker batches, so it is not one server: read
+    this as the direction and rough size of the effect and not as a forecast.
+    None at or above full utilisation, where no steady state exists.
     """
-    if c2 is None or rho >= 1.0 or rho < 0:
+    if cs2 is None or rho >= 1.0 or rho < 0:
         return None
-    return ((1.0 + c2) / 2.0) * (1.0 / (1.0 - rho))
+    return 1.0 + rho / (1.0 - rho) * (ca2 + cs2) / 2.0
 
 
 @dataclass
@@ -192,9 +199,11 @@ class Report:
                     f"{_s(c.total_p99):>11}"
                 )
             out.append("")
-        if self.ttft_cv2 is not None:
+        if self.workload_cv2 is not None:
+            # The size of the WORK stands in for the service time. TTFT will
+            # not do: it already contains the waiting this formula predicts.
             for rho in (0.5, 0.8, 0.9):
-                mult = queue_multiplier(rho, self.ttft_cv2)
+                mult = queue_multiplier(rho, self.workload_cv2)
                 plain = queue_multiplier(rho, 1.0)
                 out.append(
                     f"at {rho:.0%} utilisation  {mult:.1f}x"

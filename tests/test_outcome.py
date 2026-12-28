@@ -134,6 +134,11 @@ def test_poisson_reproduces_the_textbook_multiplier():
 def test_burstiness_is_worse_than_the_textbook_says():
     """The reason the plan refuses to call 80% a healthy cluster."""
     assert queue_multiplier(0.8, 5.0) > queue_multiplier(0.8, 1.0)
+    # The course's figure: Poisson arrivals, Cs2 = 5.7, 80% busy.
+    assert queue_multiplier(0.8, 5.7) == pytest.approx(14.4)
+    # An idle server has no queue, however uneven the work is.
+    assert queue_multiplier(0.0, 5.7) == 1.0
+    assert queue_multiplier(0.8, 1.0, ca2=4.0) > queue_multiplier(0.8, 1.0)
 
 
 def test_full_utilisation_has_no_answer():
