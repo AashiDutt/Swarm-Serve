@@ -31,7 +31,7 @@ reference:
     swarms: 5               # x 5 agents. The trial may raise it, for all runs
     background: 1           # how many of the swarms are batch work
     adaptive: true          # swarm size follows the load; false = always 5
-    task_every_s: 45        # one new task per swarm
+    task_every_s: 20        # one new task per swarm, in the trial too
     arrivals_s: 300         # tasks arrive for this long
     slo_s: 120              # and each has this long, so a run is 7 minutes
     seed: 7

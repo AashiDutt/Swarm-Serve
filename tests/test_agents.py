@@ -226,3 +226,16 @@ def test_the_page_opens_without_a_gateway_and_says_so():
     assert not page.exception
     assert "No gateway" in page.error[0].value
     assert not page.sidebar.button[0].disabled
+
+
+def test_a_reply_without_a_tool_makes_the_next_one_need_a_tool(tmp_path):
+    from types import SimpleNamespace
+
+    from app.harness.agent import NUDGE, Agent
+
+    agent = Agent(BUG, materialise(BUG, tmp_path / "t"), "http://x", 0, 0, "r", None, None)
+    agent.messages = agent.opening()
+    call = SimpleNamespace(request_id="x")
+    assert agent._payload(call)["tool_choice"] == "auto"
+    agent.messages.append({"role": "user", "content": NUDGE})
+    assert agent._payload(call)["tool_choice"] == "required"

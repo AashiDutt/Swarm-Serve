@@ -324,9 +324,18 @@ we had used the Cv² of TTFT, which already contains the waiting.
 one chip, real KV behaviour, and whether vLLM stops work when a client leaves.
 Proof V3 tests the last one on the GPU.
 
+**Changed after the first GPU trial (2026-12-28), before any measured run.**
+That trial used 25 agents and passed the overload rule on one preemption, with
+requests waiting in 22% of scrapes. It also sent a task every 20 s, while the
+runs sent one every 45 s, so the runs would have had less load than the trial
+that approved it. Both now use 20 s, and one preemption no longer counts as
+overload. In the same trial 109 of 545 replies had no valid tool call, 90 of
+them in question tasks where agents repeated one reply for ten turns. After
+such a turn the engine must now return a tool call.
+
 ## Rules set before the run
 
-- **Overloaded means both**, with controls off, over a steady 5 minutes: live-user p95 TTFT, counted from the first try of each turn, is at least 2x its 5-agent value, **and** vLLM reports waiting requests in at least half the scrapes or preempts. The trial uses 1 minute of arrivals on the 8 pilot tasks, which the runs never use. If 25 agents fail this, add 2 swarms at a time up to 45, and report the count used.
+- **Overloaded means both**, with controls off, over a steady 5 minutes: live-user p95 TTFT, counted from the first try of each turn, is at least 2x its 5-agent value, **and** vLLM reports waiting requests in at least half the scrapes. The trial uses 90 seconds of arrivals at the same rate as the runs, on the 8 pilot tasks, which the runs never use. If 25 agents fail this, add 2 swarms at a time up to 45, and report the count used.
 - **Latency target:** 2x the 5-agent live p95 TTFT from the trial, never under 0.5 s, then frozen. The gate acts on a rolling p95 with at least 30 samples and reopens below 80% of the target. p99 is reported and never acted on, because a minute here holds too few requests.
 - **Main score:** tasks solved inside the SLO, for each hour of the one physical GPU.
 - **Noise:** two repeats for the main arms and one for each ablation. The report lists every repeat. It calls a difference visible only outside the range of the repeats, and claims no significance.

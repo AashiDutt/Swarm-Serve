@@ -126,13 +126,13 @@ def trial(config: dict, engines: Engines, out: Path) -> dict:
     """Set the load and the latency target, on the pilot tasks, then freeze them.
 
     Overload is two things at once: the live p95 TTFT is at least twice its
-    one-swarm value, and vLLM has requests waiting in half the scrapes or it
-    preempts. Swarms are added two at a time until both hold, up to nine.
+    one-swarm value, and vLLM has requests waiting in half the scrapes.
+    Tasks arrive at the same rate as in the runs. Swarms are added two at a time until both hold, up to nine.
     """
     plain = {"gateway": {"controls": "off", "routing": "round_robin"}, "agents": {"adaptive": False}}
     base = merged(config["reference"], plain)
     if not engines.stub:
-        base["agents"] |= {"task_every_s": 20, "arrivals_s": 60, "slo_s": 60}
+        base["agents"] |= {"arrivals_s": 90, "slo_s": 60}
 
     engines.use(base["engine"])
     found: dict = {"prefill_tokens_per_s": proofs.prefill_rate(engines.urls)}
@@ -153,7 +153,7 @@ def trial(config: dict, engines: Engines, out: Path) -> dict:
     for swarms in range(first, max(first, 9) + 1, 2):
         row = attempt(swarms)
         slow = (row["ttft_p95_s"] or 0) >= 2 * (low["ttft_p95_s"] or 1e9)
-        packed = (row["waiting_share"] or 0) >= 0.5 or (row["preemptions"] or 0) > 0
+        packed = (row["waiting_share"] or 0) >= 0.5
         rows.append({"swarms": swarms, "p95": row["ttft_p95_s"], "overloaded": slow and packed})
         if slow and packed:
             break

@@ -45,6 +45,9 @@ Work in short steps. Use the tools; do not describe what you would do.
 - Call `finish` when the task is done. For a question, put only the answer in `answer`."""
 
 
+NUDGE = "Use a tool. Call `finish` if the task is done."
+
+
 def _tool(name: str, description: str, **props: str) -> dict:
     return {
         "type": "function",
@@ -246,8 +249,7 @@ class Agent:
                 self.messages.append(message)
                 calls = message.get("tool_calls")
                 if not calls:
-                    self.messages.append({"role": "user", "content":
-                                          "Use a tool. Call `finish` if the task is done."})
+                    self.messages.append({"role": "user", "content": NUDGE})
                     continue
                 for call in calls:
                     fn = call["function"]
@@ -369,7 +371,10 @@ class Agent:
             "temperature": 0.2, "top_p": 0.9, "seed": self.number,
             "messages": self.messages,
             "tools": TOOLS,
-            "tool_choice": "auto",
+            # After a turn with no tool call, make the engine produce one. The
+            # first GPU trial had agents repeat the same sentence for ten
+            # turns, whatever they were told.
+            "tool_choice": "required" if self.messages[-1].get("content") == NUDGE else "auto",
         }
 
     def _headers(self) -> dict[str, str]:
