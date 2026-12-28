@@ -174,7 +174,40 @@ These tests show that a function works. They do not measure speed.
 | **V2, overflow to a remote server** | **Not tested.** No remote address was set. |
 | **V3, failure** | A client left, and vLLM stopped its work. A killed worker gave clear errors, the other one continued, and the first one came back. |
 
-## 8. Limits
+## 8. The memory math
+
+This is how many requests fit in the KV cache. All values are for one of the two workers, in
+decimal GB. The card has 49,140 MiB of memory. That is 48 GiB, or 51.5 GB.
+
+```
+sequences = (memory budget - weights - runtime overhead) / (KV bytes per token x length)
+
+KV bytes per token = 2 (K and V) x 36 layers x 8 KV heads x 128 dim x 2 bytes = 147,456
+
+  51.5 GB x 0.425     = 21.9  GB  memory budget
+- weights             =  8.05 GB  (bfloat16)
+- runtime overhead    =  1.66 GB  (our estimate)
+= KV cache            = 12.2  GB  = 82,662 tokens
+```
+
+| For each worker | KV memory | KV tokens | Sequences of 8,192 | Sequences of 4,500 |
+|---|---|---|---|---|
+| Paper value | 12.2 GB | 82,662 | 10 | 18 |
+| **Measured, full pool** | **11.2 GB** | **76,288** | **9** | **16** |
+| Used in most runs (40% pool) | 4.5 GB | 30,515 | 3 | 6 |
+
+- **The paper value was too high.** The measured pool is 8% smaller. The memory that is not weights
+  or KV was about 2.6 GB, and not 1.66 GB.
+- **The overhead is more than activations.** It also includes the CUDA context, CUDA graphs and work
+  buffers. We did not measure these parts separately.
+- **The small pool was our choice.** Most runs used about 25 of the 48 GiB. The KV pool was full,
+  and not the card. Together, the two workers had room for 6 long sequences, against up to 45 agents.
+- **4,500 tokens is a large request here, and not a typical one.** We assumed it before the runs. In
+  run 5, the median successful call had 2,338 tokens (prompt and answer), and 90% had 4,712 or fewer.
+- **The count ignores the shared prefix.** Requests with the same first tokens share KV blocks, so
+  more of them can fit.
+
+## 9. Limits
 
 - **Few repeats.** Only the two main setups ran twice. All others ran once. We claim no
   statistical significance, and a difference of 2 or 3 tasks means little.
@@ -192,7 +225,7 @@ These tests show that a function works. They do not measure speed.
 - **The restart counter gave one false alarm** in run 2. The worker did not restart. Run 2 has one
   worker and no smart routing, so this should not change its result.
 
-## 9. What we recommend
+## 10. What we recommend
 
 1. On a busy GPU, start **one agent for each task**. Add agents only when there is free room.
 2. Keep the prefix cache on.
