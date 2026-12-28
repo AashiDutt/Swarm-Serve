@@ -177,30 +177,33 @@ These tests show that a function works. They do not measure speed.
 ## 8. The memory math
 
 This is how many requests fit in the KV cache. All values are for one of the two workers, in
-decimal GB. The card has 49,140 MiB of memory. That is 48 GiB, or 51.5 GB.
+decimal GB. The rented card reported 46,068 MiB of memory. That is 45.0 GiB, or 48.3 GB. The
+advertised size is 48 GiB. ECC memory protection is the probable reason, but we did not check it.
 
 ```
 sequences = (memory budget - weights - runtime overhead) / (KV bytes per token x length)
 
 KV bytes per token = 2 (K and V) x 36 layers x 8 KV heads x 128 dim x 2 bytes = 147,456
 
-  51.5 GB x 0.425     = 21.9  GB  memory budget
+  48.3 GB x 0.425     = 20.5  GB  memory budget
 - weights             =  8.05 GB  (bfloat16)
 - runtime overhead    =  1.66 GB  (our estimate)
-= KV cache            = 12.2  GB  = 82,662 tokens
+= KV cache            = 10.8  GB  = 73,378 tokens
 ```
 
 | For each worker | KV memory | KV tokens | Sequences of 8,192 | Sequences of 4,500 |
 |---|---|---|---|---|
-| Paper value | 12.2 GB | 82,662 | 10 | 18 |
-| **Measured, full pool** | **11.2 GB** | **76,288** | **9** | **16** |
+| Paper value | 10.8 GB | 73,378 | 8 | 16 |
+| Measured, full pool, setup step | 11.2 GB | 76,288 | 9 | 16 |
+| **Measured, full pool, logs of the runs** | **11.7 GB** | **79,680** | **9** | **17** |
 | Used in most runs (40% pool) | 4.5 GB | 30,464 | 3 | 6 |
 
-- **The paper value was too high.** The measured pool is 8% smaller. The memory that is not weights
-  or KV was about 2.6 GB, and not 1.66 GB.
+- **The paper value was too low.** The measured pool is 4% to 9% larger. The memory that is not
+  weights or KV was about 0.3 to 0.8 GB, and not 1.66 GB. We do not know why the two measured
+  values differ.
 - **The overhead is more than activations.** It also includes the CUDA context, CUDA graphs and work
-  buffers. We did not measure these parts separately.
-- **The small pool was our choice.** Most runs used about 25 of the 48 GiB. The KV pool was full,
+  buffers. For one worker, vLLM reported 0.27 GiB for activations and 0.07 GiB for CUDA graphs.
+- **The small pool was our choice.** Most runs used about 25 of the 45 GiB. The KV pool was full,
   and not the card. Together, the two workers had room for 6 long sequences, against up to 45 agents.
 - **4,500 tokens is a large request here, and not a typical one.** We assumed it before the runs. In
   run 5, the median successful call had 2,338 tokens (prompt and answer), and 90% had 4,712 or fewer.
