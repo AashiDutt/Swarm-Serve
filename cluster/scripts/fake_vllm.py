@@ -263,6 +263,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 1024        # the default 5 drops a burst of agents
+
+
 def serve(
     *,
     host: str = "127.0.0.1",
@@ -280,7 +284,7 @@ def serve(
         inter_token_s=inter_token_s,
     )
     Handler.model = model
-    return ThreadingHTTPServer((host, port), Handler)
+    return Server((host, port), Handler)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -206,3 +206,41 @@ def test_the_analyser_reads_a_run(stack):
     assert out.served + out.refused + out.failed == out.turns
     if out.served >= 2:
         assert out.ttft_p99 is not None
+
+
+def test_two_turns_share_the_system_prompt_and_nothing_after_it() -> None:
+    """Identical filler let the engine cache whole prompts across agents and
+    runs, so the KV pool never came under pressure."""
+    import os
+
+    from app.loadrunner import WORKLOADS, _payload
+
+    def users(run_id: str, request_id: str) -> tuple[str, str]:
+        msgs = _payload(0, 0, 0, request_id, workload=WORKLOADS[0], run_id=run_id)["messages"]
+        return msgs[0]["content"], msgs[1]["content"]
+
+    a, b, again = users("r1", "s0-a0-t0"), users("r1", "s0-a1-t0"), users("r2", "s0-a0-t0")
+    assert a[0] == b[0]
+    assert len(os.path.commonprefix([a[1], b[1]])) < 40
+    assert len(os.path.commonprefix([a[1], again[1]])) < 40
+
+
+def test_the_gateway_accepts_a_burst_of_connections() -> None:
+    """The default backlog of 5 is smaller than one burst from 25 agents."""
+    from control.gateway.serve import Server
+
+    assert Server.request_queue_size >= 256
+
+
+def test_a_named_tokenizer_that_does_not_load_stops_the_gateway(monkeypatch) -> None:
+    """Falling back would label an estimate as a pinned count."""
+    import pytest
+
+    from control.gateway import serve, tokens
+
+    monkeypatch.setenv(tokens.TOKENIZER_ENV, "some/repo")
+    monkeypatch.setattr(tokens, "tokenizer", lambda: None)
+    with pytest.raises(SystemExit):
+        serve.load_tokenizer()
+    monkeypatch.delenv(tokens.TOKENIZER_ENV)
+    assert "estimated" in serve.load_tokenizer()

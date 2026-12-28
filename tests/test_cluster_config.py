@@ -194,9 +194,10 @@ def _manifest(name: str) -> dict:
     return yaml.safe_load((CLUSTER / "engines" / f"{name}.yaml").read_text())
 
 
-def test_one_replica_per_physical_gpu() -> None:
+def test_both_workers_share_the_one_gpu() -> None:
+    """A 1x A6000 box has no device 1. A worker pinned there finds no GPU."""
     zero, one = _manifest("vllm-gpu0"), _manifest("vllm-gpu1")
-    assert (zero["gpu"], one["gpu"]) == (0, 1)
+    assert (zero["gpu"], one["gpu"]) == (0, 0)
     # The correction to §3: two processes on one machine cannot share :8000.
     assert zero["port"] != one["port"]
     assert {zero["port"], one["port"]} == {8000, 8001}
@@ -314,11 +315,11 @@ def test_the_launcher_renders_the_command_when_everything_is_pinned(tmp_path) ->
     assert "--num-gpu-blocks-override 12500" in line
 
 
-def test_each_gpu_gets_its_own_device_and_port(tmp_path) -> None:
+def test_each_worker_gets_its_own_port_on_the_same_device(tmp_path) -> None:
     pins, profiles = _filled(tmp_path), _derived_profiles(tmp_path)
     one = _launch("--engine", "cluster/engines/vllm-gpu1.yaml", "--profile", "normal",
                   "--print", "--pins", str(pins), "--profiles", str(profiles))
-    assert "CUDA_VISIBLE_DEVICES=1" in one.stdout
+    assert "CUDA_VISIBLE_DEVICES=0" in one.stdout
     assert "--port 8001" in one.stdout
 
 

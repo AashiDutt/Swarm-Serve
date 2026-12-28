@@ -1,23 +1,17 @@
-# One aggregated vLLM replica, GPU 1.
+# vLLM worker 1. TWO workers share ONE RTX A6000, so both manifests say
+# `gpu: 0` and only the name and the port differ. The file name is older than
+# that decision: it dates from a plan with one GPU per worker. With `gpu: 1`
+# the second worker would see no device at all on a 1x A6000 instance.
 #
-# Topology is locked: one replica per physical GPU, no HAMi, no slicing. A
-# replica serves prefill and decode for its own requests, which is what
-# `LAB_TOPOLOGY=aggregated` means on the gateway side - `build_pools` returns
-# one worker list for both pools, so no KV hop is recorded. That is correct
-# here, and it is the reason `orch_kv_transfer_total` must stay zero outside
-# the P/D stretch.
+# Each worker does prefill and decode for its own requests, so
+# `orch_kv_transfer_total` must stay zero.
 #
-# CORRECTION TO THE PLAN. §3 sketches both engines on :8000, which is right
-# for two Kubernetes pods but impossible for two processes on one machine.
-# They are :8000 and :8001, and the gateway is told both.
-#
-# Not a Kubernetes manifest. The locked topology is one machine with two
-# GPUs, so a replica is a process pinned with CUDA_VISIBLE_DEVICES.
-# cluster/scripts/launch_engine.py renders the command from this file, the
-# pins and the profile, and refuses to render one that is unpinned.
+# Not a Kubernetes manifest. cluster/scripts/launch_engine.py renders the
+# command from this file, the pins and the profile, and refuses to render one
+# that is unpinned.
 
 name: vllm-gpu1
-gpu: 1
+gpu: 0
 port: 8001
 # The engine's own metrics, scraped by Prometheus and by scrape_loop.py. The
 # `vllm:*` namespace is the engine's; `orch_*` is the gateway's. Two
@@ -37,7 +31,7 @@ args:
   num-gpu-blocks-override: FROM_PROFILE
   max-model-len: FROM_PINS          # model.max_model_len
   dtype: FROM_PINS                  # model.precision
-  # One GPU per replica, so no parallelism of any kind.
+  # One GPU, so no parallelism of any kind.
   tensor-parallel-size: 1
   pipeline-parallel-size: 1
   data-parallel-size: 1

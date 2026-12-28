@@ -10,6 +10,7 @@ from pathlib import Path
 from app.guardrails import inspect
 from control.router.overflow import Overflow
 from control.router.router import Router, infer_capability
+from control.gateway import tokens
 from control.gateway.admission import Gateway
 from control.gateway.metrics import METRICS, Metrics
 from control.router.pools import build_pools
@@ -328,15 +329,42 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+class Server(ThreadingHTTPServer):
+    # The default is 5 pending connections, which is less than one burst from
+    # 25 agents.
+    request_queue_size = 1024
+    daemon_threads = True
+
+
+def load_tokenizer() -> str:
+    """Load the pinned tokenizer before the port opens.
+
+    It used to load inside the first request, before that request's timer
+    started. Importing it takes seconds, so every fresh gateway put a delay
+    into its first TTFTs that none of our own spans could show.
+    """
+    name = os.environ.get(tokens.TOKENIZER_ENV, "").strip()
+    if not name:
+        return "none; prompt tokens are estimated as characters / 4"
+    if tokens.tokenizer() is None:
+        raise SystemExit(
+            f"{tokens.TOKENIZER_ENV}={name} did not load. Every gate would run "
+            "on an estimate while the run claims a pinned tokenizer."
+        )
+    tokens.count("warm up")
+    return name
+
+
 def main(host: str | None = None, port: int | None = None) -> None:
     host = host or os.environ.get("SERVE_HOST", "0.0.0.0")
     port = int(os.environ.get("SERVE_PORT", port or 8080))
     os.environ.setdefault("TRACE_PATH", str(ROOT / "traces" / "requests.jsonl"))
+    print(f"tokenizer: {load_tokenizer()}", flush=True)
     gw, metrics = build_gateway()
     Handler.overflow = Overflow(local=gw)
     Handler.metrics = metrics
     Handler.gateway = gw
-    server = ThreadingHTTPServer((host, port), Handler)
+    server = Server((host, port), Handler)
     print(f"gateway on http://{host}:{port}", flush=True)
     server.serve_forever()
 

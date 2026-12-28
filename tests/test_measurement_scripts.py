@@ -409,3 +409,25 @@ def test_the_guard_refuses_to_terminate_anything_it_cannot_identify() -> None:
     assert "REFUSED" in out.stderr
     assert "never terminate something it cannot identify" in out.stderr
     assert out.returncode != 0
+
+
+def test_the_guard_sends_the_body_the_lambda_api_accepts() -> None:
+    """The API takes JSON with an array of ids. Form data is refused, and the
+    old `|| true` hid the refusal while the meter ran."""
+    text = (SCRIPTS / "budget_guard.sh").read_text()
+    assert '{\\"instance_ids\\": [\\"${LAMBDA_INSTANCE_ID}\\"]}' in text
+    assert "--form-string" not in text
+
+
+def test_fill_pins_sets_values_and_keeps_comments() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("fill_pins", SCRIPTS / "fill_pins.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    text = '# note\n[engine]\nversion = ""  # x\n[model]\nversion = ""\n'
+    out = module.rewrite(text, {("engine", "version"): "0.36.0"})
+    assert out == '# note\n[engine]\nversion = "0.36.0"\n[model]\nversion = ""\n'
+    with pytest.raises(SystemExit):
+        module.rewrite(text, {("engine", "nope"): 1})

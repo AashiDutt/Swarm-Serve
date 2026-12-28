@@ -26,7 +26,9 @@ REMOTE_DIR="${REMOTE_DIR:-tinyharness-lab}"
 
 echo "Sync Mac -> $LAMBDA:~/$REMOTE_DIR/  (from $ROOT)"
 ssh -i "$LAMBDA_SSH_KEY" -o StrictHostKeyChecking=accept-new "$LAMBDA" "mkdir -p ~/$REMOTE_DIR"
-rsync -avz -e "ssh -i $LAMBDA_SSH_KEY -o StrictHostKeyChecking=accept-new" \
+# --update: keep any file that is newer on the box. pins.toml and
+# profiles.toml are filled in there, and a second sync must not blank them.
+rsync -avz --update -e "ssh -i $LAMBDA_SSH_KEY -o StrictHostKeyChecking=accept-new" \
   --exclude '.venv' \
   --exclude '__pycache__' \
   --exclude '.pytest_cache' \

@@ -30,6 +30,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -176,16 +177,22 @@ SUBGOALS = [
 ]
 
 
-def _body(target_tokens: int, subgoal: str) -> str:
+def _body(target_tokens: int, subgoal: str, unique: str = "") -> str:
     """A user message of roughly `target_tokens`, ending in the sub-goal.
 
     The sub-goal goes last so that the shared prefix stays a prefix: the
     engine caches from the front, and a varying middle would break every
     class's reuse.
+
+    `unique` goes FIRST. Without it every prompt was the same filler at a
+    different length, so the engine cached nearly all of every request, across
+    agents, classes and even runs, and the KV pool never came under pressure.
+    DESIGN.md Part 0 says the conversation is unique, and this makes it so.
     """
-    want = max(0, target_tokens * CHARS_PER_TOKEN - len(subgoal) - 32)
+    want = max(0, target_tokens * CHARS_PER_TOKEN - len(subgoal) - len(unique) - 32)
     repeats = max(1, want // len(_FILLER))
-    return f"Here is the file:\n\n{_FILLER * repeats}\nTask: {subgoal}"
+    head = f"# {unique}\n" if unique else ""
+    return f"{head}Here is the file:\n\n{_FILLER * repeats}\nTask: {subgoal}"
 
 
 def pick_workload(rng: random.Random, mix: list[dict]) -> dict:
@@ -200,6 +207,7 @@ def _payload(
     *,
     workload: dict,
     timeout_s: float = 60.0,
+    run_id: str = "",
 ) -> dict:
     return {
         "id": request_id,
@@ -210,12 +218,18 @@ def _payload(
         "max_tokens": workload["max_tokens"],
         "timeout_s": timeout_s,
         "stream": True,
+        # The values cluster/pins.toml labels every result with.
+        "temperature": 0.2,
+        "top_p": 0.9,
+        "seed": 0,
         "messages": [
             {"role": "system", "content": SHARED_PREFIX},
             {
                 "role": "user",
                 "content": _body(
-                    workload["prompt_tokens"], SUBGOALS[index % len(SUBGOALS)]
+                    workload["prompt_tokens"],
+                    SUBGOALS[index % len(SUBGOALS)],
+                    unique=f"{run_id} {request_id}".strip(),
                 ),
             },
         ],
@@ -320,6 +334,7 @@ def run(
     expect: str = PATCH,
     seed: int = 7,
     mix: str = "agent",
+    run_id: str | None = None,
 ) -> RunResult:
     """Drive `swarms` teams of AGENTS_PER_SWARM agents, `turns` turns each.
 
@@ -331,6 +346,8 @@ def run(
     classes = MIXES.get(mix)
     if classes is None:
         raise ValueError(f"unknown mix {mix!r}; try one of {sorted(MIXES)}")
+    # New for every run, or a repeat would be served from the last run's cache.
+    run_id = uuid.uuid4().hex[:12] if run_id is None else run_id
     result = RunResult(swarms=swarms, mode=mode)
     lock = threading.Lock()
     t0 = time.monotonic()
@@ -340,11 +357,15 @@ def run(
         # Random would make the mix depend on thread interleaving, so the
         # same command would not draw the same run twice.
         rng = random.Random((seed, swarm, agent).__hash__())
+        # Each agent starts at its own point in the interval. Without this,
+        # every agent sent at the same instant and the run measured one burst
+        # per interval. Seeded, so every arm gets the same timetable.
+        phase = random.Random((seed, swarm, agent, 1).__hash__()).random()
         for index in range(turns):
             if mode == "open":
                 # A timetable fixed before the run. It does not slip when the
                 # system is slow, which is the only way a queue can be seen.
-                due = (index + 1) / max(rate_per_agent, 1e-6)
+                due = (index + phase) / max(rate_per_agent, 1e-6)
                 wait = due - (time.monotonic() - t0)
                 if wait > 0:
                     time.sleep(wait)
@@ -366,7 +387,8 @@ def run(
                 max_tokens=workload["max_tokens"],
             )
             _send(url, turn,
-                  _payload(swarm, agent, index, request_id, workload=workload),
+                  _payload(swarm, agent, index, request_id, workload=workload,
+                           run_id=run_id),
                   _headers(swarm, agent), expect)
             with lock:
                 result.turns.append(turn)

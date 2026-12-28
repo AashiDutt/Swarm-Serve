@@ -243,6 +243,25 @@ about Cv² is made until the GPU run.**
 - Nothing about KV pressure. The stub models the pool arithmetically and
   never actually runs out.
 
+**Faults found by reading everything once more before the rental
+(2026-12-28).** All of these passed the test suite.
+
+- The second worker was pinned to GPU 1. A 1x A6000 box has only GPU 0.
+- The budget guard sent form data to an API that takes JSON, and discarded
+  the error. The cap would have fired and stopped nothing.
+- Every prompt was the same filler at a different length, so the engine could
+  cache nearly all of each request and KV would not have come under pressure.
+  Each prompt now starts with a unique line. Earlier stub numbers in this file
+  predate that.
+- The gateway loaded its tokenizer inside the first request, before the timer
+  started. Against stubs that gave a client p99 near 3 s; loading at startup
+  gives 0.04 s. None of our own spans showed it.
+- All agents sent at the same instant. Each now has its own seeded phase.
+- 0.5 turns a second per agent asks 25 agents for about 45,000 prompt tokens a
+  second, which is more than one A6000 can prefill. The default is now 0.1.
+  `box.sh trial` checks the rate before the full run.
+- Python 3.11 or later is needed, so the image must be Lambda Stack 24.04.
+
 ## Rules set before the run
 
 - **Overloaded means both**, with controls off, over a steady 5 minutes: live-user p95 `orch_ttft_seconds` is at least 2x its 5-agent value, **and** vLLM reports waiting requests in at least half the scrapes. If 25 agents fail this, add 2 swarms at a time up to 45, and report the count used.

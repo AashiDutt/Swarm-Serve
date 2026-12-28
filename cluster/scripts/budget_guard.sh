@@ -51,6 +51,13 @@ if [[ -z "$STARTED_AT" ]]; then
   exit 2
 fi
 
+API="https://cloud.lambda.ai/api/v1"
+
+# The key goes in on stdin, so it never shows in the process list.
+api() {
+  printf 'user = "%s:"\n' "$LAMBDA_CLOUD_API_KEY" | curl -fsS --max-time 30 -K - "$@"
+}
+
 spent_now() {
   local now elapsed_h
   now="$(date +%s)"
@@ -70,10 +77,17 @@ terminate() {
     return 1
   fi
   if [[ -n "${LAMBDA_CLOUD_API_KEY:-}" && -n "${LAMBDA_INSTANCE_ID:-}" ]]; then
-    curl -sS -u "${LAMBDA_CLOUD_API_KEY}:" \
-      -X POST https://cloud.lambdalabs.com/api/v1/instance-operations/terminate \
-      -H 'Content-Type: application/json' \
-      --form-string "instance_ids=${LAMBDA_INSTANCE_ID}" || true
+    # The API takes JSON with an ARRAY of ids. This used to send form data and
+    # discard the error, so the cap would have fired and stopped nothing.
+    if api -X POST "$API/instance-operations/terminate" \
+         -H 'Content-Type: application/json' \
+         --data "{\"instance_ids\": [\"${LAMBDA_INSTANCE_ID}\"]}"; then
+      echo; echo "  terminate accepted for ${LAMBDA_INSTANCE_ID}"
+      return 0
+    fi
+    echo "  TERMINATE FAILED. THE SPEND IS NOT STOPPED." >&2
+    echo "  Terminate it in the dashboard NOW: https://cloud.lambda.ai/instances" >&2
+    return 1
   else
     # It used to run `sudo shutdown -h now` here, on the belief that halting
     # the OS stopped the spend. It does not. Lambda's own documentation warns
@@ -88,10 +102,25 @@ terminate() {
     echo "  THE SPEND IS NOT STOPPED, AND THIS GUARD CANNOT STOP IT." >&2
     echo "  Nothing on the box can: halting the OS leaves the instance" >&2
     echo "  billable and unreachable. Terminate it in the dashboard NOW." >&2
-    echo "  https://cloud.lambdalabs.com/instances" >&2
+    echo "  https://cloud.lambda.ai/instances" >&2
     return 1
   fi
 }
+
+# Prove at the START that the key and the id work. Finding out at the cap is
+# too late. With no id given, use the account's instance if there is only one.
+if [[ "$DRY_RUN" == "0" && "$(uname -s)" != "Darwin" && -n "${LAMBDA_CLOUD_API_KEY:-}" ]]; then
+  ids="$(api "$API/instances" | python3 -c 'import json,sys; print(" ".join(i["id"] for i in json.load(sys.stdin)["data"]))')" \
+    || { echo "The Lambda API refused this key. The guard cannot protect you." >&2; exit 2; }
+  if [[ -z "${LAMBDA_INSTANCE_ID:-}" ]]; then
+    [[ -n "$ids" && "$ids" != *" "* ]] \
+      || { echo "Set LAMBDA_INSTANCE_ID to one of: ${ids:-none}" >&2; exit 2; }
+    LAMBDA_INSTANCE_ID="$ids"
+  elif [[ " $ids " != *" $LAMBDA_INSTANCE_ID "* ]]; then
+    echo "LAMBDA_INSTANCE_ID is not in this account: $ids" >&2; exit 2
+  fi
+  echo "key accepted; guarding instance $LAMBDA_INSTANCE_ID"
+fi
 
 warned="0"
 while true; do
@@ -104,8 +133,11 @@ while true; do
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$spent" "$CAP_DOLLARS" "$RATE_PER_HOUR"
 
   if [[ "$over" == "1" ]]; then
-    terminate
-    exit 0
+    if terminate; then exit 0; fi
+    # A failed terminate leaves the meter running, so keep trying.
+    if [[ "$ONCE" == "1" || "$(uname -s)" == "Darwin" ]]; then exit 1; fi
+    sleep 60
+    continue
   fi
   if [[ "$near" == "1" && "$warned" == "0" ]]; then
     echo "  WARNING: past ${WARN_FRACTION} of the cap. Checkpoint now."
