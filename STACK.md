@@ -279,7 +279,7 @@ any experiment depends on it.
 ### Where the 48 GB goes
 
 Each worker gets 42.5% of the card, then pays for its own weights and
-overhead. About 82,600 tokens of KV are left per worker (predicted). KV is
+overhead. About 73,400 tokens of KV are left per worker (predicted). KV is
 predicted to run out before the 32 seats in every profile. DESIGN.md Part 1
 has the arithmetic, and `python -m control.capacity` recomputes it.
 

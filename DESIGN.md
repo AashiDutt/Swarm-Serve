@@ -21,7 +21,20 @@ as a separate tenant.
 
 ## Part 1. Capacity on paper
 
-Reproduce with `python -m control.capacity`.
+> **Correction, 2026-12-28.** The numbers in this part are the prediction from
+> before the runs, and they stay as they were. They used 48.0 GiB, but the
+> rented card reported 46,068 MiB (45.0 GiB). `python -m control.capacity` now
+> uses that value, and gives:
+>
+> | KV pool | tokens | at `max_len` 8,192 | at 4,500 | same, prefix shared | both workers |
+> |---|---|---|---|---|---|
+> | 100% | 73,378 | 8 | 16 | 23 | 32, or 46 with sharing |
+> | 40% | 29,351 | 3 | 6 | 9 | 12, or 18 with sharing |
+> | 15% | 11,006 | 1 | 2 | 3 | 4, or 6 with sharing |
+>
+> One worker would hold 212,606 tokens, and two hold 146,756 together, 31%
+> less. KV is still the predicted first limiter. The logs of the runs show a
+> full pool of 79,680 tokens per worker. See `report/RESULTS.md` section 8.
 
     kv_bytes_per_token = 2 (K and V) x 36 layers x 8 KV heads x 128 dim x 2 bytes
                        = 147,456 bytes = 144 KiB

@@ -52,7 +52,9 @@ class Gpu:
     overhead_bytes: int
 
 
-A6000 = Gpu("RTX A6000", 49_140 * MIB, 0.85, int(1.55 * GIB))
+#: What nvidia-smi reported on the rented card. The advertised 48 GiB is 49,152
+#: MiB; the first version of this file used 49,140 and was too high.
+A6000 = Gpu("RTX A6000", 46_068 * MIB, 0.85, int(1.55 * GIB))
 
 
 def kv_pool_tokens(gpu: Gpu, model: Model, workers: int = 1) -> int:

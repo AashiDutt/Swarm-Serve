@@ -67,7 +67,8 @@ seed = 0
 [hardware]
 gpus = 1
 gpu_name = "NVIDIA RTX A6000"
-gpu_memory_mib = 49140
+# The rented card of 2026-12-28. fill_pins.py writes what nvidia-smi reports.
+gpu_memory_mib = 46068
 cluster_rate_usd_per_hour = 1.09
 # One GPU, so one cluster-hour is one GPU-hour.
 gpu_hours_per_cluster_hour = 1

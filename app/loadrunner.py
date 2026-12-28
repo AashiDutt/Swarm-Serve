@@ -109,7 +109,7 @@ class RunResult:
 #   1 + rho/(1-rho) x (Ca2+Cs2)/2 - needs the variance to come from the WORK, and it is the rare
 #   long request among many short ones that pushes Cv2 past 1. An even split
 #   of two sizes cannot: it tops out at 1 however wide the gap.
-# * **KV pressure.** 341 tokens against an 82,662-token pool never binds. The
+# * **KV pressure.** 341 tokens against a 73,378-token pool never binds. The
 #   capacity predictions in DESIGN.md are about 4,500-token agents.
 # * **The long-sequence hostage.** One 9,000-token request holding a seat
 #   while short turns queue behind it is a named failure mode, and it cannot
