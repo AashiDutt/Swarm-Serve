@@ -194,7 +194,7 @@ KV bytes per token = 2 (K and V) x 36 layers x 8 KV heads x 128 dim x 2 bytes = 
 |---|---|---|---|---|
 | Paper value | 12.2 GB | 82,662 | 10 | 18 |
 | **Measured, full pool** | **11.2 GB** | **76,288** | **9** | **16** |
-| Used in most runs (40% pool) | 4.5 GB | 30,515 | 3 | 6 |
+| Used in most runs (40% pool) | 4.5 GB | 30,464 | 3 | 6 |
 
 - **The paper value was too high.** The measured pool is 8% smaller. The memory that is not weights
   or KV was about 2.6 GB, and not 1.66 GB.
