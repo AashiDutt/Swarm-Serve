@@ -344,6 +344,16 @@ gain from the controls may look smaller than it is. In the same run an agent tha
 finished without a change stopped four that were still at work. That no longer
 ends a task. The incomplete run 1 is not used.
 
+**Added after runs 1 to 12 (2026-12-28), before runs 13 to 15.** Runs 5 and 6
+solved 31 and 34 tasks, runs 3 and 4 solved 16 and 16, and run 11, with every
+gateway rule on but teams of five, solved 16. So the gain needs small teams, and
+nothing yet shows that it also needs the gateway. The mean team in runs 5 and 6
+was 1.6 and 1.8 agents. Runs 13 (teams of 2, controls off), 14 (teams of 2,
+controls on) and 15 (one agent, controls off) use the same tasks, seed, load and
+frozen target. Runs 13 and 14 differ in the gateway only. If run 13 does as well
+as run 14 and runs 5 and 6, small teams explain the gain, and the report must
+say so. These runs were chosen after seeing results, and each runs once.
+
 ## Rules set before the run
 
 - **Overloaded means both**, with controls off, over a steady 5 minutes: live-user p95 TTFT, counted from the first try of each turn, is at least 2x its 5-agent value, **and** vLLM reports waiting requests in at least half the scrapes. The trial uses 90 seconds of arrivals at the same rate as the runs, on the 8 pilot tasks, which the runs never use. If 25 agents fail this, add 2 swarms at a time up to 45, and report the count used.

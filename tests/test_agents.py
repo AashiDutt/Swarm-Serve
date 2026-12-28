@@ -179,11 +179,14 @@ def test_a_slow_task_does_not_expire_the_ones_behind_it(monkeypatch, tmp_path):
 def test_the_experiment_file_is_the_agreed_matrix():
     config = load(CONFIG)
     runs = {r["id"]: r for r in config["runs"]}
-    assert set(runs) == set(range(1, 13))
+    assert set(runs) == set(range(1, 16))
     assert runs[5]["settings"] == runs[6]["settings"] == config["reference"]
     assert runs[3]["settings"] == runs[4]["settings"]
     for i in (7, 8, 9, 10, 11):                   # an ablation changes one thing
         assert sum(len(part) for part in runs[i]["change"].values()) == 1
+    assert runs[13]["settings"]["agents"] == runs[14]["settings"]["agents"]
+    assert runs[13]["settings"]["gateway"] == runs[3]["settings"]["gateway"]
+    assert runs[14]["settings"]["gateway"] == config["reference"]["gateway"]
     assert runs[2]["settings"]["agents"] == runs[3]["settings"]["agents"]
 
 

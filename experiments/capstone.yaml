@@ -31,6 +31,7 @@ reference:
     swarms: 5               # x 5 agents. The trial may raise it, for all runs
     background: 1           # how many of the swarms are batch work
     adaptive: true          # swarm size follows the load; false = always 5
+    team: 5                 # agents per swarm when adaptive is false
     task_every_s: 20        # at most, per swarm. A busy swarm takes its next when free
     arrivals_s: 300         # swarms take new tasks for this long
     slo_s: 120              # and each task has this long, so a run is 7 minutes
@@ -68,7 +69,16 @@ runs:
   # pool is a limit inside vLLM, so this cannot cause a CUDA out-of-memory.
   - {id: 12, name: severe-pool-no-controls, against: no-controls, proves: preemption under memory pressure,
      change: {engine: {profile: severe}, gateway: {controls: "off", routing: round_robin}, agents: {adaptive: false}}}
+  # Added after runs 1-12. Run 11 showed that the gateway alone did not give
+  # the gain. These ask the reverse: are small teams enough without it?
+  - {id: 13, name: small-teams-no-controls, against: controls, proves: small teams without the gateway rules,
+     change: {gateway: {controls: "off", routing: round_robin}, agents: {adaptive: false, team: 2}}}
+  - {id: 14, name: small-teams-controls, against: small-teams-off, proves: gateway rules at the same team size,
+     change: {agents: {adaptive: false, team: 2}}}
+  - {id: 15, name: single-agents-no-controls, against: controls, proves: one agent per task without the gateway rules,
+     change: {gateway: {controls: "off", routing: round_robin}, agents: {adaptive: false, team: 1}}}
 
 groups:
   controls: [5, 6]
+  small-teams-off: [13]
   no-controls: [3, 4]

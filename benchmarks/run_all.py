@@ -34,7 +34,7 @@ KEYS = {
                "prefix_caching": (True, False)},
     "gateway": {"controls": ("off", "admit", "on"), "routing": ("kv", "round_robin"),
                 "reserve": ("adaptive", "max"), "queue": ("priority", "fifo")},
-    "agents": {"swarms": int, "background": int, "adaptive": (True, False),
+    "agents": {"swarms": int, "background": int, "adaptive": (True, False), "team": (1, 2, 3, 4, 5),
                "task_every_s": (int, float), "arrivals_s": (int, float),
                "slo_s": (int, float), "seed": int},
 }
@@ -106,7 +106,7 @@ def one_run(engines: Engines, settings: dict, out: Path, *, target_s: float, spl
     ):
         meta = asyncio.run(workload.run(
             url=GATEWAY, out=out, swarms=agents["swarms"], background=agents["background"],
-            adaptive=agents["adaptive"], every_s=agents["task_every_s"],
+            adaptive=agents["adaptive"], team=agents["team"], every_s=agents["task_every_s"],
             arrivals_s=agents["arrivals_s"], slo_s=agents["slo_s"], seed=agents["seed"],
             split=split, metrics_port=9200,
         ))

@@ -300,6 +300,7 @@ class Stats:
 
 async def run(
     *, url: str, out: Path, swarms: int = 5, background: int = 1, adaptive: bool = True,
+    team: int = AGENTS_PER_SWARM,
     every_s: float = 45.0, arrivals_s: float = 300.0, slo_s: float = 120.0, seed: int = 7,
     split: str = "", metrics_port: int = 0,
 ) -> dict:
@@ -330,7 +331,7 @@ async def run(
                 # starts when the swarm takes it. Counted from the planned
                 # time, one slow task expired the six behind it, on an idle GPU.
                 job = replace(job, due_s=clock())
-                size = AGENTS_PER_SWARM
+                size = team
                 if adaptive:
                     size = swarm_size(await asyncio.to_thread(read_load, url))
                 stats.active += size
@@ -355,6 +356,7 @@ async def run(
     meta = {
         "run_id": run_id, "jobs": len(outcomes), "solved_in_slo": solved, "duration_s": clock(),
         "swarms": swarms, "background_swarms": background, "adaptive": adaptive,
+        "team": team,
         "task_every_s": every_s, "arrivals_s": arrivals_s, "slo_s": slo_s, "seed": seed,
         "split": split or "all but pilot", "sandbox": isolation(),
     }
