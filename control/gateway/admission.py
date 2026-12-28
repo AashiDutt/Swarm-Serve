@@ -18,9 +18,14 @@ from control.gateway.signals import (
     shed_status,
     should_shed,
 )
-from control.router.router import Router
+from control.gateway.reserve import (
+    DrainRate, Grant, Ledger, OutputEstimator, SLOGate, env_float,
+)
+from control.gateway.signals import PREFILL_TOKENS_PER_S, is_batch
+from control.router.prefix_index import PrefixIndex
+from control.router.router import Router, routing_mode
 from control.observability.joinlog import JoinLog, from_env as joinlog_from_env
-from control.gateway.types import Request, Response, Shed, SliceOOM, Snapshot
+from control.gateway.types import Cancelled, Request, Response, Shed, SliceOOM, Snapshot
 from control.store.cache import get_store
 
 # One bucket for the whole fleet is not a fairness policy. At an agent turn of
@@ -124,9 +129,23 @@ class Gateway:
             if max_model_len is None
             else max_model_len
         )
+        self.discipline = os.environ.get("ORCH_QUEUE", "").strip().lower() or "priority"
         self.queues = QueueSet(
-            int(os.environ.get("ORCH_SEATS", DEFAULT_SEATS)) if seats is None else seats
+            int(os.environ.get("ORCH_SEATS", DEFAULT_SEATS)) if seats is None else seats,
+            self.discipline,
         )
+        self.routing = routing_mode()
+        #: See reserve.py. One switch per technique, so a run can turn off
+        #: exactly one of them.
+        self.estimator = OutputEstimator(
+            os.environ.get("ORCH_RESERVE", "").strip().lower() or "adaptive"
+        )
+        self.ledger = Ledger(self.max_model_len)
+        self.prefill_rate = env_float("ORCH_PREFILL_TOKENS_PER_S", PREFILL_TOKENS_PER_S)
+        self.slo = SLOGate(env_float("ORCH_TTFT_TARGET_S", 0.0))
+        self.drain = DrainRate()
+        self.prefixes = PrefixIndex()
+        self.router.queue_for_full = self.controls != "off"
         # Off unless a run asks for it (ORCH_JOIN_LOG). A unit test must not
         # append to a run's artefact.
         self.join_log = join_log if join_log is not None else joinlog_from_env()
@@ -151,6 +170,17 @@ class Gateway:
     def refresh_metrics(self) -> None:
         METRICS.refresh_from_router(self.router)
         METRICS.observe_queues(self.queues)
+        METRICS.prefix_index = self.prefixes.snapshot()
+        METRICS.slo_gate_closed = self.slo.refuses(time.time())
+
+    def arm(self) -> dict:
+        """Every switch this gateway runs with, for the join log."""
+        admitting = self.controls != "off"
+        return {
+            "routing": self.routing,
+            "queue": self.discipline if admitting else "none",
+            "reserve": self.estimator.mode if admitting else "none",
+        }
 
     def handle(self, req: Request) -> Response:
         """Admit, place and queue one request, recording the join line once.
@@ -165,6 +195,11 @@ class Gateway:
         t0 = time.perf_counter()
         req.estimate_s = None
         resp = self._decide(req, t0)
+        total_s = time.perf_counter() - t0
+        if resp.status == 200:
+            METRICS.observe_done(total_s, late=total_s > req.timeout_s)
+        elif resp.reason in ("timeout_queue", "deadline_unmeetable"):
+            METRICS.deadline_violations_total += 1
         if self.join_log is not None:
             handoff = getattr(resp, "handoff", None)
             pod = None
@@ -180,6 +215,7 @@ class Gateway:
                 gateway_s=time.perf_counter() - t0,
                 estimate_s=req.estimate_s,
                 controls=self.controls,
+                arm=self.arm(),
             )
         if getattr(req, "identity", None) is None:
             METRICS.inc_unattributed()
@@ -216,10 +252,27 @@ class Gateway:
             return self._refused(req, "tenant_tokens", t0, now, "tenant tokens/min cap")
 
         fleet = self._publish_fleet(now)
-        estimate = estimate_total(fleet, req.prompt_tokens, req.max_new_tokens) if fleet.replicas else None
+        self._watch_restarts(fleet)
+        # What the answer should take, not the most it may take. The tenant's
+        # quota above still charges the maximum: a quota is a price, and this
+        # is a prediction about memory.
+        req.reserved_output = self.estimator.reserve(req) if admitting else req.max_new_tokens
+        service = estimate = None
+        if fleet.replicas:
+            service = estimate = estimate_total(
+                fleet, req.prompt_tokens, req.reserved_output, prefill_rate=self.prefill_rate
+            )
+            if admitting:
+                queues = self.queues.items()
+                ahead = min((q.depth for q in queues), default=0)
+                estimate += self.drain.wait_s(ahead * max(1, len(queues)), now)
         req.estimate_s = estimate
         if fleet.replicas and admitting:
-            reason = should_shed(fleet, req.prompt_tokens + req.max_new_tokens)
+            reason = should_shed(
+                fleet, req.prompt_tokens + req.reserved_output, reserving=True
+            )
+            if reason is None and is_batch(req.tenant) and self.slo.refuses(now):
+                reason = "ttft_slo"
             if reason is None and estimate is not None and estimate > req.timeout_s:
                 reason = "deadline_unmeetable"
             if reason:
@@ -234,6 +287,16 @@ class Gateway:
             if queued:
                 return self._refused(req, queued, t0, now, queued, estimate)
 
+        if not admitting or self.discipline == "fifo":
+            # The engine schedules by priority too. An arm without the
+            # priority queue must not get the same effect from the engine.
+            req.priority = 0
+        req.backlog = {q.worker_id: q.depth + q.held for q in self.queues.items()}
+        if req.prefix_chain:
+            req.matched = {
+                w.id: min(self.prefixes.expected(w.id, req.prefix_chain), req.prompt_tokens)
+                for w in {*self.router.prefill, *self.router.decode}
+            }
         result = self.router.place(req)
         if isinstance(result, Shed):
             self._drop_queue(req.id)
@@ -251,10 +314,34 @@ class Gateway:
         # the behaviour the plane exists to improve on. A request waiting
         # there cannot be ordered, cannot be refused and cannot be reported.
         queue = self.queues.for_worker(result.decode.id) if admitting else _NO_QUEUE
+        grant = Grant()
+        expected = int((req.matched or {}).get(result.decode.id, 0))
         if admitting:
+
+            def try_take() -> Grant | None:
+                nonlocal grant
+                got = self.ledger.take(
+                    result.decode.id,
+                    # The whole prompt, cached part included. Shared blocks
+                    # are then counted once per request, which can only err
+                    # towards waiting.
+                    req.prompt_tokens + int(req.reserved_output or 0),
+                    max(0, req.prompt_tokens - expected),
+                )
+                if got is not None:
+                    grant = got
+                return got
+
             expired = queue.acquire(
-                request_id=req.id, tenant=req.tenant, timeout_s=req.timeout_s
+                request_id=req.id,
+                tenant=req.tenant,
+                timeout_s=max(0.0, req.timeout_s - (time.time() - now)),
+                service_s=min(service or 0.0, req.timeout_s / 2),
+                try_take=try_take,
+                cancelled=req.cancel.cancelled,
             )
+            if expired == "cancelled":
+                return self._cancelled(req, "queue", t0)
             if expired:
                 self._drop_queue(req.id)
                 return self._refused(
@@ -265,11 +352,15 @@ class Gateway:
         # This is everything the gateway costs before the engine sees
         # anything at all.
         queue_s = max(0.0, (time.perf_counter() - t0) - admit_s)
+        req.queue_s = queue_s
+        req.on_first_token = grant.prefill_done
+        METRICS.inc_dispatch(result.decode.id, self.routing, sticky=expected > 0)
 
         try:
             hop, completion = enqueue(result, req)
+        except Cancelled:
+            return self._cancelled(req, "engine", t0, result)
         except SliceOOM:
-            queue.release()
             self._drop_queue(req.id)
             self._log(req, "slice_oom", 503, now, None)
             METRICS.observe_duration("gateway", time.perf_counter() - t0)
@@ -279,7 +370,8 @@ class Gateway:
                 body={"error": {"type": "slice_oom", "message": "gpumem slice exceeded"}},
             )
         except (OSError, TimeoutError, urllib.error.URLError):
-            queue.release()
+            if req.cancel.cancelled():
+                return self._cancelled(req, "engine", t0, result)
             self._drop_queue(req.id)
             METRICS.inc_shed("no_eligible_pod", 503)
             self._log(req, "no_eligible_pod", 503, now, 1)
@@ -290,15 +382,33 @@ class Gateway:
                 reason="no_eligible_pod",
                 message="worker unreachable",
             ).to_response()
-        queue.release()
+        finally:
+            # One place, so no way of ending can keep a seat or a lease.
+            grant.release()
+            queue.release()
         self._drop_queue(req.id)
-        self._remember(result, req)
+        status = completion.get("error_status") if isinstance(completion, dict) else None
+        if status:
+            # The engine refused it. It used to come back as a 200 with the
+            # error text as the answer, and count as a served request.
+            message = completion["choices"][0]["message"]["content"]
+            self._log(req, "engine_rejected", status, now, None)
+            METRICS.inc_shed("engine_rejected", status)
+            return Response(
+                status=status, error="invalid_request_error", reason="engine_rejected",
+                body={"error": {"type": "invalid_request_error",
+                                "code": "engine_rejected", "message": message}},
+            )
+        self.drain.note(time.time())
+        self._remember(result, req, expected)
         if req.evict_after and hop:
             bus = getattr(result.prefill, "bus", None) or getattr(result.decode, "bus", None)
             if bus is not None and hasattr(bus, "evict"):
                 bus.evict(hop.get("src") or result.prefill.id, req.prefix_hash)
                 bus.evict(hop.get("dst") or result.decode.id, req.prefix_hash)
         self._observe_ttft(req, completion, admit_s, queue_s)
+        if req.engine_ttft_s is not None and not is_batch(req.tenant):
+            self.slo.observe(admit_s + queue_s + req.engine_ttft_s, time.time())
         METRICS.inc_completed()
         METRICS.inc_place(req.capability or "text")
         self.refresh_metrics()
@@ -340,6 +450,8 @@ class Gateway:
         engine_s = float(engine_s)
         METRICS.observe_ttft("engine", engine_s)
         METRICS.observe_ttft("total", admit_s + queue_s + engine_s)
+        if completion.get("tpot_s") is not None:
+            METRICS.observe_tpot(completion["tpot_s"])
 
     def _over_cap(self, req: Request, now: float) -> bool:
         cost = int(req.prompt_tokens) + int(req.max_new_tokens)
@@ -399,7 +511,43 @@ class Gateway:
     def _drop_queue(self, request_id: str) -> None:
         get_store().drop_queue(request_id)
 
-    def _remember(self, result, req: Request) -> None:
+    def _watch_restarts(self, fleet) -> None:
+        for r in fleet.replicas:
+            if r.from_engine and self.prefixes.observe_process(
+                r.pod_id, started=r.started_at, counter=r.ttft_count, healthy=r.healthy
+            ):
+                METRICS.worker_restarts_total += 1
+
+    def _cancelled(self, req: Request, stage: str, t0: float, handoff=None) -> Response:
+        """The caller left. 499 is nginx's code for it; nobody receives it, but
+        the join log must not file it as served, refused or failed."""
+        self._drop_queue(req.id)
+        METRICS.cancelled_total[stage] += 1
+        METRICS.observe_duration("gateway", time.perf_counter() - t0)
+        return Response(status=499, error="client_closed_request", reason="cancelled",
+                        handoff=handoff, body={"error": {"type": "client_closed_request"}})
+
+    def _remember(self, result, req: Request, expected: int = 0) -> None:
+        if req.output_tokens is not None:
+            self.estimator.observe(req, req.output_tokens)
+            METRICS.observe_reservation(
+                asked=req.max_new_tokens, held=req.reserved_output or req.max_new_tokens,
+                used=req.output_tokens,
+            )
+        if req.matched is not None:
+            wid = result.decode.id
+            sample = get_store().get_replica(wid)
+            capacity = None if sample is None else sample.kv_capacity_tokens
+            self.prefixes.record(wid, req.prefix_chain, capacity)
+            if req.cached_tokens is not None:
+                ghost = self.prefixes.verify(
+                    wid, req.prefix_chain, expected, req.cached_tokens, time.time()
+                )
+                # Correcting the record drops blocks this request has just
+                # prefilled again, so put them back.
+                self.prefixes.record(wid, req.prefix_chain, capacity)
+                METRICS.observe_prefix(expected, req.cached_tokens, req.prompt_tokens, ghost)
+            return
         if not req.prefix_hash:
             return
         store = get_store()

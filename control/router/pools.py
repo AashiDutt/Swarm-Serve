@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -10,6 +11,7 @@ from control.router.kvbus import KVBus
 from control.gateway.signals import ReplicaSample
 from control.gateway.types import (
     KV_SATURATION,
+    Cancelled,
     Request,
     SliceOOM,
     Snapshot,
@@ -33,6 +35,8 @@ _GAUGE_FIRST = {
     "vllm:gpu_cache_usage_perc": "gpu_cache_usage",
     "vllm:num_requests_waiting": "waiting",
     "vllm:num_requests_running": "running",
+    # From the Prometheus client library, not from vLLM. Present on Linux.
+    "process_start_time_seconds": "started_at",
 }
 _COUNTER_SUM = {
     "vllm:num_requests_waiting_by_reason": "waiting_by_reason",
@@ -67,6 +71,38 @@ def _kv_capacity_from_cache_config(line: str) -> float | None:
     if len(found) != 2 or found["num_gpu_blocks"] <= 0 or found["block_size"] <= 0:
         return None
     return found["num_gpu_blocks"] * found["block_size"]
+
+
+def merge_tool_calls(deltas: list[dict]) -> list[dict]:
+    """Whole tool calls from their streamed pieces, keyed by index."""
+    calls: dict[int, dict] = {}
+    for delta in deltas:
+        i = int(delta.get("index") or 0)
+        call = calls.setdefault(
+            i, {"index": i, "id": "", "type": "function", "function": {"name": "", "arguments": ""}}
+        )
+        if delta.get("id"):
+            call["id"] = delta["id"]
+        fn = delta.get("function") or {}
+        if fn.get("name"):
+            call["function"]["name"] = fn["name"]
+        call["function"]["arguments"] += fn.get("arguments") or ""
+    return [calls[i] for i in sorted(calls)]
+
+
+def _hang_up(resp: Any) -> None:
+    """Close the socket under a response another thread is reading.
+
+    `resp.close()` waits for that reader, so the socket is shut down instead:
+    the read returns at once and the engine sees the disconnect.
+    """
+    raw = getattr(getattr(resp, "fp", None), "raw", None)
+    sock = getattr(raw, "_sock", None)
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
 
 def parse_vllm_metrics(text: str) -> dict[str, float]:
@@ -344,6 +380,7 @@ class VLLMWorker:
         finish: str | None = None
         usage: dict | None = None
         tool_calls: list = []
+        last_s: float | None = None
         model = self.model
         completion_id = ""
 
@@ -362,8 +399,19 @@ class VLLMWorker:
                 raise
             return {"choices": [{"message": {"content": raw[:240]}}], "error_status": exc.code}
 
+        def first_token() -> None:
+            nonlocal ttft_s
+            if ttft_s is None:
+                ttft_s = time.monotonic() - started
+                req.engine_ttft_s = ttft_s
+                if req.on_first_token is not None:
+                    req.on_first_token()
+
+        req.cancel.on_cancel(lambda: _hang_up(resp))
         with resp:
             for raw_line in resp:
+                if req.cancel.cancelled():
+                    break
                 if time.monotonic() > deadline:
                     raise TimeoutError(f"{self.id}: exceeded req.timeout_s={budget:.1f}s")
                 line = raw_line.decode("utf-8", "replace").strip()
@@ -388,11 +436,14 @@ class VLLMWorker:
                     delta = choice.get("delta") or {}
                     piece = delta.get("content")
                     if delta.get("tool_calls"):
+                        first_token()
+                        last_s = time.monotonic() - started
                         tool_calls.extend(delta["tool_calls"])
+                        if req.on_tool_delta is not None:
+                            req.on_tool_delta(delta["tool_calls"])
                     if piece:
-                        if ttft_s is None:
-                            ttft_s = time.monotonic() - started
-                            req.engine_ttft_s = ttft_s
+                        first_token()
+                        last_s = time.monotonic() - started
                         parts.append(piece)
                         # Hand the delta on at once, so the HTTP layer can put
                         # it on the wire. Buffering the whole answer and then
@@ -408,9 +459,11 @@ class VLLMWorker:
                     if choice.get("finish_reason"):
                         finish = choice["finish_reason"]
 
+        if req.cancel.cancelled():
+            raise Cancelled(req.id)
         message: dict[str, Any] = {"role": "assistant", "content": "".join(parts)}
         if tool_calls:
-            message["tool_calls"] = tool_calls
+            message["tool_calls"] = merge_tool_calls(tool_calls)
         out: dict[str, Any] = {
             "id": completion_id,
             "model": model,
@@ -422,6 +475,14 @@ class VLLMWorker:
         }
         if usage:
             out["usage"] = usage
+            req.output_tokens = usage.get("completion_tokens")
+            # Only with --enable-prompt-tokens-details.
+            details = usage.get("prompt_tokens_details")
+            if isinstance(details, dict) and details.get("cached_tokens") is not None:
+                req.cached_tokens = int(details["cached_tokens"])
+        n = req.output_tokens or 0
+        if n > 1 and ttft_s is not None and last_s is not None:
+            out["tpot_s"] = (last_s - ttft_s) / (n - 1)
         return out
 
     def snapshot(self) -> Snapshot:
@@ -445,6 +506,8 @@ class VLLMWorker:
         return snap
 
     def abort(self, req_id: str) -> None:
+        """Nothing to do here: `Request.cancel` closes the stream, and vLLM
+        aborts a request when its client disconnects."""
         return None
 
     def _get(self, path: str, timeout_s: float | None = None) -> str:
@@ -527,6 +590,7 @@ def _sample_from_parsed(pod_id: str, parsed: dict[str, float], now: float) -> Re
         ),
         healthy=True,
         from_engine=True,
+        started_at=parsed.get("started_at"),
     )
 
 

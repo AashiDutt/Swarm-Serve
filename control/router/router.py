@@ -26,7 +26,32 @@ Scorer = Callable[[Snapshot, Request], float | None]
 
 TOP_K = 4
 
+ROUTINGS = ("kv", "round_robin")
+
+
+def routing_mode() -> str:
+    """`ORCH_ROUTING`, or what `ORCH_CONTROLS` implies when it is not set."""
+    raw = os.environ.get("ORCH_ROUTING", "").strip().lower()
+    if not raw:
+        on = os.environ.get("ORCH_CONTROLS", "on").strip().lower() == "on"
+        return "kv" if on else "round_robin"
+    if raw not in ROUTINGS:
+        raise ValueError(f"ORCH_ROUTING={raw!r}; expected one of {ROUTINGS}")
+    return raw
+
+
+def matched_tokens(snap: Snapshot, req: Request) -> int | None:
+    """Prompt tokens this worker should already hold. None means unknown."""
+    if req.matched is not None:
+        return int(req.matched.get(snap.pod_id, 0))
+    if snap.prefix_tokens is None:
+        return None
+    return int(snap.prefix_tokens.get(req.prefix_hash, 0)) if req.prefix_hash else 0
+
+
 def score_prefix_cache(snap: Snapshot, req: Request) -> float | None:
+    if req.matched is not None:
+        return matched_tokens(snap, req) / max(1, req.prompt_tokens)
     if snap.prefix_tokens is None:
         return None
     if not req.prefix_hash or req.prompt_tokens <= 0:
@@ -139,6 +164,9 @@ class Router:
         self.tau = tau
         #: Round-robin cursor, used only when ORCH_CONTROLS is not "on".
         self._rr = 0
+        #: True when the gateway holds KV reservations. A full worker is then
+        #: something to queue for, and not a reason to refuse the request.
+        self.queue_for_full = False
         self._rr_lock = threading.Lock()
         self.rng = rng or random.Random()
         self.last_decode_scorers: list[Scorer] = []
@@ -175,7 +203,7 @@ class Router:
         return {w.id for w in self.prefill} == {w.id for w in self.decode}
 
     def place(self, req: Request) -> Handoff | Shed:
-        if os.environ.get("ORCH_CONTROLS", "on").strip().lower() != "on":
+        if routing_mode() == "round_robin":
             # Round robin. With controls off or admit-only, placement must
             # not be prefix-aware: if it were, a win could come from
             # placement or from admission and the artefact would not say
@@ -280,6 +308,7 @@ class Router:
             snaps.append((w, w.snapshot()))
 
         fresh: list[tuple[Worker, Snapshot]] = []
+        full: list[tuple[Worker, Snapshot]] = []
         saw_unknown = False
         for w, s in snaps:
             if is_unknown(s) or s is None:
@@ -288,8 +317,14 @@ class Router:
             if not s.healthy:
                 continue
             if is_saturating(s):
+                if s.active_requests:
+                    # Running work will end and free its memory. A full worker
+                    # with nothing running has nothing to wait for.
+                    full.append((w, s))
                 continue
             fresh.append((w, s))
+        if not fresh and self.queue_for_full:
+            fresh = full
         if fresh:
             if saw_unknown:
                 METRICS.inc_unknown_snapshot()
@@ -324,23 +359,22 @@ class Router:
         never chosen here, whatever its load. What changes is which holder
         wins when there is more than one.
         """
-        if not req.prefix_hash or req.prompt_tokens <= 0:
+        if req.prompt_tokens <= 0 or (not req.prefix_hash and req.matched is None):
             return None
         holders: list[tuple[Worker, Snapshot]] = []
         for worker, snap in eligible:
-            if snap.prefix_tokens is None:
-                continue
-            overlap = snap.prefix_tokens.get(req.prefix_hash, 0)
-            if overlap / req.prompt_tokens < STICKY_OVERLAP:
+            overlap = matched_tokens(snap, req)
+            if overlap is None or overlap / req.prompt_tokens < STICKY_OVERLAP:
                 continue
             in_flight = snap.tokens_in_flight
             if in_flight is None:
                 continue
+            in_flight = max(in_flight, _backlog(snap, req))
             if in_flight < self.tau:
                 holders.append((worker, snap))
         if not holders:
             return None
-        return min(holders, key=lambda ws: (_engine_load(ws[1]), ws[0].id))[0]
+        return min(holders, key=lambda ws: (_engine_load(ws[1], req), ws[0].id))[0]
 
     def _score(self, snap: Snapshot, req: Request, scorers: Sequence[Scorer]) -> float:
         total = 0.0
@@ -386,18 +420,23 @@ class Router:
                 return "kv_free"
         return "no_eligible_pod"
 
-def _engine_load(snap: Snapshot) -> float:
+def _backlog(snap: Snapshot, req: Request | None) -> int:
+    return int((getattr(req, "backlog", None) or {}).get(snap.pod_id, 0))
+
+
+def _engine_load(snap: Snapshot, req: Request | None = None) -> float:
     waiting = float(snap.waiting or 0)
-    running = float(snap.running or 0)
+    # What we sent or queued there ourselves, when that is more than the
+    # engine's last scrape shows. A burst inside one scrape interval would
+    # otherwise all land on the same "idle" worker.
+    running = max(float(snap.running or 0), _backlog(snap, req) - waiting)
     usage = 0.0 if snap.kv_free_ratio is None else max(0.0, 1.0 - float(snap.kv_free_ratio))
     return score_load(waiting, running, usage)
 
 
 def _slide_score(snap: Snapshot, req: Request) -> float:
-    matched = 0
-    if snap.prefix_tokens and req.prefix_hash:
-        matched = int(snap.prefix_tokens.get(req.prefix_hash, 0))
-    return place_score(matched, req.prompt_tokens, _engine_load(snap))
+    matched = matched_tokens(snap, req) or 0
+    return place_score(matched, req.prompt_tokens, _engine_load(snap, req))
 
 
 plan = plan_replicas

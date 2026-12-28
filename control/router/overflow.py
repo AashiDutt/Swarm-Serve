@@ -43,7 +43,7 @@ class Overflow:
         local_ms = _ms(t0)
         if resp.status == 200:
             return self._finish(req, resp, via="local", local_ms=local_ms)
-        if resp.status == 429:
+        if resp.status in (400, 429, 499):
             return self._finish(req, resp, via="local", local_ms=local_ms)
         if resp.status == 500:
             t1 = time.perf_counter()
@@ -169,6 +169,8 @@ def _happened(via: str, resp: Response, local_status: int | None) -> str:
         return "served_local"
     if resp.status == 429:
         return "tenant_refuse"
+    if resp.status == 499:
+        return "cancelled"
     if resp.error == "slice_oom":
         return "refuse"
     if (local_status or resp.status) in (503, 529):
@@ -215,6 +217,17 @@ def _backup_http(req: Request) -> Response:
     except Exception as exc:
         return Response(status=502, error="overloaded_error", body={"error": {"type": "overloaded_error", "message": str(exc)}})
 
+def _same_request(req: Request) -> dict:
+    """Tools and sampling, or the overflow target answers another question."""
+    keep = ("temperature", "top_p", "seed", "stop")
+    out = {k: v for k, v in (req.sampling or {}).items() if k in keep}
+    if req.tools:
+        out["tools"] = req.tools
+        if req.tool_choice is not None:
+            out["tool_choice"] = req.tool_choice
+    return out
+
+
 def _chat_completions(
     base: str,
     req: Request,
@@ -232,6 +245,7 @@ def _chat_completions(
             model=model or "lab",
             messages=request_messages(req),
             max_tokens=max_tokens,
+            **_same_request(req),
         )
         return Response(status=200, body=out.model_dump() if hasattr(out, "model_dump") else {"id": getattr(out, "id", "")})
     except ImportError:
@@ -241,6 +255,7 @@ def _chat_completions(
         "model": model or "lab",
         "messages": request_messages(req),
         "max_tokens": max_tokens,
+        **_same_request(req),
     }
     data = json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"}

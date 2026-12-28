@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 WAITING_CEILING = 8
 KV_PRESSURE = 0.90
 STALE_S = 5.0
+# A guess until calibration measures it. ORCH_PREFILL_TOKENS_PER_S overrides.
 PREFILL_TOKENS_PER_S = 4000.0
 INTER_TOKEN_S = 0.008
 QUEUE_WAIT_PER_REQUEST = 0.2
@@ -56,7 +57,15 @@ SHED_HTTP: dict[str, tuple[int, int | None, str]] = {
     # fleet still has healthy replicas and the router will avoid the slow one.
     "p99_spread": (503, 2, "server_is_overloaded"),
     "timeout_queue": (503, 2, "server_is_overloaded"),
+    # Background work only, while live users miss their latency target.
+    "ttft_slo": (503, 10, "server_is_overloaded"),
 }
+
+
+def is_batch(tenant: str) -> bool:
+    """Background work: the `batch` tenant, and any `batch-...` swarm."""
+    return tenant == BATCH_TENANT or tenant.startswith(BATCH_TENANT + "-")
+
 
 
 @dataclass
@@ -81,6 +90,9 @@ class ReplicaSample:
     kv_capacity_tokens: int | None = None
     healthy: bool = True
     from_engine: bool = False
+    # When the engine process started, where it says so. A new value means an
+    # empty prefix cache.
+    started_at: float | None = None
     # The ttft counters as they stood when this replica was last sampled.
     # vLLM exports a running sum and count, so a lifetime mean would lag by
     # the whole run. Carrying the previous pair lets the interval be read
@@ -142,6 +154,7 @@ class ReplicaSample:
             "kv_capacity_tokens": self.kv_capacity_tokens,
             "healthy": self.healthy,
             "from_engine": self.from_engine,
+            "started_at": self.started_at,
             "prev_ttft_sum": self.prev_ttft_sum,
             "prev_ttft_count": self.prev_ttft_count,
         }
@@ -171,6 +184,9 @@ class ReplicaSample:
             ),
             healthy=bool(raw.get("healthy", True)),
             from_engine=bool(raw.get("from_engine", False)),
+            started_at=(
+                float(raw["started_at"]) if raw.get("started_at") is not None else None
+            ),
             prev_ttft_sum=float(raw.get("prev_ttft_sum") or 0),
             prev_ttft_count=float(raw.get("prev_ttft_count") or 0),
         )
@@ -279,18 +295,25 @@ def tail_spread(fleet: Fleet) -> float | None:
     return slowest / baseline
 
 
-def should_shed(fleet: Fleet, est_tokens: int) -> str | None:
+def should_shed(fleet: Fleet, est_tokens: int, *, reserving: bool = False) -> str | None:
+    """Why this request must be refused now, or None.
+
+    `reserving` says the gateway holds KV reservations. Then a request that
+    does not fit yet waits in our queue, and lack of room is a refusal only
+    when the engines report that EVERY worker is full.
+    """
     if not fleet.replicas or fleet.stale_for() > STALE_S:
         return "no_signal"
     # Fail loudly rather than guess. Unknown capacity means the control plane
     # cannot judge headroom, which is what no_signal already means.
     if fleet.capacity_unknown:
         return "no_signal"
-    if fleet.kv_usage_max > KV_PRESSURE:
+    usages = [r.kv_cache_usage for r in fleet.replicas if r.kv_cache_usage is not None]
+    if usages and (min(usages) if reserving else max(usages)) > KV_PRESSURE:
         return "kv_pressure"
     if fleet.waiting_total > len(fleet.replicas) * WAITING_CEILING:
         return "queue_depth"
-    if fleet.headroom_tokens < est_tokens:
+    if not reserving and fleet.headroom_tokens < est_tokens:
         return "no_headroom"
     # Checked last. A straggler is a reason to refuse only once the ordinary
     # capacity gates are satisfied; otherwise the more specific reason is the
@@ -301,8 +324,10 @@ def should_shed(fleet: Fleet, est_tokens: int) -> str | None:
     return None
 
 
-def estimate_total(fleet: Fleet, n_in: int, n_out: int) -> float:
-    est_ttft = fleet.queue_wait_s + (n_in / PREFILL_TOKENS_PER_S)
+def estimate_total(
+    fleet: Fleet, n_in: int, n_out: int, *, prefill_rate: float = PREFILL_TOKENS_PER_S
+) -> float:
+    est_ttft = fleet.queue_wait_s + (n_in / prefill_rate)
     return est_ttft + n_out * fleet.inter_token_s
 
 
@@ -348,7 +373,7 @@ def queue_key(
     queue and starvation.
     """
     aged = effective_deadline(deadline, now, enqueued_at, gain)
-    return aged + (batch_penalty_s if tenant == BATCH_TENANT else 0.0)
+    return aged + (batch_penalty_s if is_batch(tenant) else 0.0)
 
 
 def queue_bound(arrival_rate: float, budget_s: float = QUEUE_BUDGET_S, floor: int = QUEUE_FLOOR) -> int:

@@ -17,6 +17,8 @@ SHED_REASONS = frozenset(
         "deadline_unmeetable",
         "over_model_len",
         "p99_spread",
+        "ttft_slo",
+        "engine_rejected",
         "no_eligible_pod",
         "slice_oom",
     }
@@ -76,6 +78,8 @@ TTFT_BUCKETS = (
     5.0,
     10.0,
 )
+
+TTLC_BUCKETS = (0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0)
 
 LEASE_STATES = ("reserved", "admitted", "in_flight", "released", "expired")
 
@@ -201,6 +205,22 @@ class Metrics:
         # criterion 1 rather than a number that is assumed to be zero.
         self.requests_unattributed_total = 0
         self.place_total: dict[str, int] = defaultdict(int)
+        #: Requests handed to an engine. A refused request must not be here.
+        self.dispatch_total: dict[tuple[str, str], int] = defaultdict(int)
+        self.dispatch_warm_total = 0
+        self.cancelled_total: dict[str, int] = {"queue": 0, "engine": 0}
+        self.deadline_violations_total = 0
+        self.worker_restarts_total = 0
+        self.slo_gate_closed = False
+        # Output tokens: what callers allowed, what was reserved, what came.
+        self.reserve_tokens = {"asked": 0, "held": 0, "used": 0}
+        self.reserve_overrun_total = 0
+        # Prompt tokens: expected in cache, really cached, and in total.
+        self.prefix_tokens = {"expected": 0, "cached": 0, "prompt": 0}
+        self.prefix_ghost_tokens = 0
+        self.prefix_index: dict[str, dict] = {}
+        self.tpot = Histogram(TTFT_BUCKETS)
+        self.ttlc = Histogram(TTLC_BUCKETS)
         self.latency: dict[str, Histogram] = {stage: Histogram() for stage in STAGES}
         self.ttft: dict[str, Histogram] = {
             stage: Histogram(TTFT_BUCKETS) for stage in TTFT_STAGES
@@ -272,6 +292,86 @@ class Metrics:
 
     def inc_prefix_ghost(self, n: int = 1) -> None:
         self.prefix_ghost_total += int(n)
+
+    def inc_dispatch(self, pod: str, routing: str, *, sticky: bool) -> None:
+        self.dispatch_total[(pod, routing)] += 1
+        if sticky:
+            self.dispatch_warm_total += 1
+
+    def observe_done(self, seconds: float, *, late: bool) -> None:
+        self.ttlc.observe(seconds)
+        if late:
+            self.deadline_violations_total += 1
+
+    def observe_tpot(self, seconds: float) -> None:
+        self.tpot.observe(seconds)
+
+    def observe_reservation(self, *, asked: int, held: int, used: int) -> None:
+        self.reserve_tokens["asked"] += int(asked)
+        self.reserve_tokens["held"] += int(held)
+        self.reserve_tokens["used"] += int(used)
+        if used > held:
+            self.reserve_overrun_total += 1
+
+    def observe_prefix(self, expected: int, cached: int, prompt: int, ghost: int) -> None:
+        self.prefix_tokens["expected"] += int(expected)
+        self.prefix_tokens["cached"] += int(cached)
+        self.prefix_tokens["prompt"] += int(prompt)
+        if ghost:
+            self.prefix_ghost_total += 1
+            self.prefix_ghost_tokens += int(ghost)
+
+    def _control_lines(self) -> list[str]:
+        lines = ["# TYPE orch_dispatch_total counter"]
+        if not self.dispatch_total:
+            lines.append('orch_dispatch_total{pod="",routing=""} 0')
+        for (pod, routing), n in sorted(self.dispatch_total.items()):
+            lines.append(f'orch_dispatch_total{{pod="{pod}",routing="{routing}"}} {n}')
+        lines += [
+            "# HELP orch_dispatch_warm_total Dispatches to a worker that should"
+            " already hold part of the prompt",
+            "# TYPE orch_dispatch_warm_total counter",
+            f"orch_dispatch_warm_total {self.dispatch_warm_total}",
+            "# TYPE orch_cancelled_total counter",
+        ]
+        for stage, n in self.cancelled_total.items():
+            lines.append(f'orch_cancelled_total{{stage="{stage}"}} {n}')
+        lines += [
+            "# TYPE orch_deadline_violations_total counter",
+            f"orch_deadline_violations_total {self.deadline_violations_total}",
+            "# TYPE orch_worker_restarts_total counter",
+            f"orch_worker_restarts_total {self.worker_restarts_total}",
+            "# HELP orch_slo_gate_closed 1 while background work is refused"
+            " because live users miss their TTFT target",
+            "# TYPE orch_slo_gate_closed gauge",
+            f"orch_slo_gate_closed {int(self.slo_gate_closed)}",
+            "# HELP orch_output_tokens_total Output tokens callers allowed"
+            " (asked), the gateway reserved (held) and the engine wrote (used)",
+            "# TYPE orch_output_tokens_total counter",
+        ]
+        for kind, n in self.reserve_tokens.items():
+            lines.append(f'orch_output_tokens_total{{kind="{kind}"}} {n}')
+        lines += [
+            "# TYPE orch_reserve_overrun_total counter",
+            f"orch_reserve_overrun_total {self.reserve_overrun_total}",
+            "# HELP orch_prefix_tokens_total Prompt tokens we expected the"
+            " engine to have cached, that it had cached, and in total",
+            "# TYPE orch_prefix_tokens_total counter",
+        ]
+        for kind, n in self.prefix_tokens.items():
+            lines.append(f'orch_prefix_tokens_total{{kind="{kind}"}} {n}')
+        lines += [
+            "# TYPE orch_prefix_ghost_tokens_total counter",
+            f"orch_prefix_ghost_tokens_total {self.prefix_ghost_tokens}",
+            "# TYPE orch_prefix_index_tokens gauge",
+            "# TYPE orch_worker_generation gauge",
+        ]
+        for pod, row in sorted(self.prefix_index.items()):
+            lines.append(f'orch_prefix_index_tokens{{pod="{pod}"}} {row["tokens"]}')
+            lines.append(f'orch_worker_generation{{pod="{pod}"}} {row["generation"]}')
+        lines += self.tpot.render("orch_tpot_seconds")
+        lines += self.ttlc.render("orch_ttlc_seconds")
+        return lines
 
     def inc_answer(self, *, parse_ok: bool, needs_human: bool) -> None:
         self.answers_total += 1
@@ -516,6 +616,7 @@ class Metrics:
                 f'orch_gateway_queue_wait_seconds_total{{pod="{pod}"}} {waited}'
             )
         lines += lease_lines()
+        lines += self._control_lines()
         return "\n".join(lines) + "\n"
 
 METRICS = Metrics()

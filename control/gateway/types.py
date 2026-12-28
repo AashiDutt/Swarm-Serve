@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from control.gateway.identity import Identity, from_headers as identity_from_headers
 from control.gateway.tokens import prompt_tokens as count_prompt_tokens
+from control.gateway.tokens import rendered_ids
+from control.router.prefix_index import chain_of
 from typing import Protocol
 
 STALE_S = 5.0
@@ -23,6 +26,46 @@ STICKY_OVERLAP = 0.8
 STICKY_TAU = 6
 
 PLAN_HIGH_WATER = 0.7
+
+class Cancelled(Exception):
+    """The caller went away. Not a failure of the engine and not a refusal."""
+
+
+class CancelToken:
+    """Set once by whoever notices the caller has gone. Read by everyone.
+
+    `on_cancel` registers how to stop the current piece of work; for a running
+    generation that is closing the engine's stream, which is how vLLM learns
+    that nobody is listening.
+    """
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+        self._hooks: list[Callable[[], None]] = []
+        self._lock = threading.Lock()
+
+    def cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def on_cancel(self, hook: Callable[[], None]) -> None:
+        with self._lock:
+            if not self._event.is_set():
+                self._hooks.append(hook)
+                return
+        hook()
+
+    def cancel(self) -> None:
+        with self._lock:
+            if self._event.is_set():
+                return
+            self._event.set()
+            hooks, self._hooks = self._hooks, []
+        for hook in hooks:
+            try:
+                hook()
+            except Exception:
+                pass
+
 
 @dataclass
 class Request:
@@ -76,6 +119,32 @@ class Request:
     on_token: Callable[[str], None] | None = field(
         default=None, repr=False, compare=False
     )
+
+    # The same, for pieces of a tool call. An agent turn is often only that.
+    on_tool_delta: Callable[[list], None] | None = field(
+        default=None, repr=False, compare=False
+    )
+    # Called once, when the first token arrives: the prefill is over.
+    on_first_token: Callable[[], None] | None = field(
+        default=None, repr=False, compare=False
+    )
+    cancel: CancelToken = field(default_factory=CancelToken, repr=False, compare=False)
+
+    # Hashes of the prompt's leading token blocks. See router/prefix_index.py.
+    prefix_chain: list[str] = field(default_factory=list, repr=False, compare=False)
+    # Tokens each worker should already hold for this prompt. None means the
+    # index was not consulted, and the older whole-prefix record is used.
+    matched: dict[str, int] | None = field(default=None, repr=False, compare=False)
+    # Requests of ours already queued or seated per worker, right now. The
+    # engine's own counts can be a second old.
+    backlog: dict[str, int] | None = field(default=None, repr=False, compare=False)
+    # Output tokens reserved for this request. Below max_new_tokens when the
+    # reservation is adaptive.
+    reserved_output: int | None = field(default=None, repr=False, compare=False)
+    queue_s: float | None = field(default=None, repr=False, compare=False)
+    # What the engine said about its own cache. None means it did not say.
+    cached_tokens: int | None = field(default=None, repr=False, compare=False)
+    output_tokens: int | None = field(default=None, repr=False, compare=False)
 
     # Set by the engine path once the first token arrives, in seconds. None
     # means no token was produced, which is not the same as zero.
@@ -198,7 +267,11 @@ def request_from_openai(payload: dict, headers: object | None = None) -> Request
     prefix_len = payload.get("prefix_len")
     # (tokens, measured). False means every gate below ran on the len//4
     # heuristic, and admission counts that.
-    _counted = count_prompt_tokens(payload, text)
+    ids = rendered_ids(payload)
+    _counted = count_prompt_tokens(payload, text, ids)
+    # Without a tokenizer, four characters stand for one token. The property
+    # that matters survives: equal leading text gives equal leading blocks.
+    units: list = ids if ids is not None else _pseudo_tokens(payload, text)
     return Request(
         id=str(payload.get("id") or payload.get("user") or "http"),
         arrival_t=float(payload.get("arrival_t") or 0.0),
@@ -219,7 +292,15 @@ def request_from_openai(payload: dict, headers: object | None = None) -> Request
         tool_choice=payload.get("tool_choice"),
         tokens_measured=_counted[1],
         identity=identity_from_headers(headers),
+        prefix_chain=chain_of(units, tenant),
     )
+
+
+def _pseudo_tokens(payload: dict, text: str) -> list[str]:
+    messages = payload.get("messages")
+    if isinstance(messages, list) and messages:
+        text = _canonical(payload.get("tools") or []) + "".join(map(_canonical, messages))
+    return [text[i:i + 4] for i in range(0, len(text), 4)]
 
 @dataclass
 class Snapshot:

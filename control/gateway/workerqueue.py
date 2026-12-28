@@ -31,18 +31,23 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from control.gateway.signals import (
     AGING_GAIN,
     BATCH_PENALTY_S,
-    BATCH_TENANT,
     queue_key,
 )
 
 # A wait never sleeps longer than this, so a seat freed by another thread is
 # noticed even if its notify is missed.
 POLL_S = 0.05
+
+#: `priority` is the policy above. `fifo` is first come, first served, kept so
+#: a run can show what the policy buys.
+DISCIPLINES = ("priority", "fifo")
 
 
 @dataclass
@@ -63,7 +68,11 @@ class WorkerQueue:
         *,
         gain: float = AGING_GAIN,
         batch_penalty_s: float = BATCH_PENALTY_S,
+        discipline: str = "priority",
     ) -> None:
+        if discipline not in DISCIPLINES:
+            raise ValueError(f"ORCH_QUEUE={discipline!r}; expected one of {DISCIPLINES}")
+        self.discipline = discipline
         self.worker_id = worker_id
         self.seats = max(1, int(seats))
         self.gain = gain
@@ -83,6 +92,8 @@ class WorkerQueue:
     def key(self, item: _Item, now: float) -> float:
         """Lower sorts first. The rule itself lives in signals.queue_key, so
         this queue and the store's own ordering cannot drift apart."""
+        if self.discipline == "fifo":
+            return item.enqueued_at
         return queue_key(
             deadline=item.deadline,
             now=now,
@@ -118,8 +129,18 @@ class WorkerQueue:
         tenant: str,
         timeout_s: float,
         now: float | None = None,
+        service_s: float = 0.0,
+        try_take: Callable[[], Any | None] | None = None,
+        cancelled: Callable[[], bool] = lambda: False,
     ) -> str | None:
         """Hold the caller until a seat is free, or its deadline passes.
+
+        `try_take` reserves the memory the request needs. It runs only for the
+        request at the head, so a small one cannot keep overtaking a large one
+        that is waiting for room. None from it means "not yet".
+
+        `service_s` is how long the work should take once it starts. A request
+        that can no longer finish in time is refused here and not dispatched.
 
         Returns None once a seat is held - the caller must call `release`.
         Returns "timeout_queue" if the deadline passed while waiting, in
@@ -137,7 +158,16 @@ class WorkerQueue:
             try:
                 while True:
                     current = time.time()
-                    if self._held < self.seats and self._first_locked(current) == item.request_id:
+                    if cancelled():
+                        return "cancelled"
+                    if item.deadline - current < service_s and current > start + POLL_S:
+                        self.expired_total += 1
+                        return "timeout_queue"
+                    if (
+                        self._held < self.seats
+                        and self._first_locked(current) == item.request_id
+                        and (try_take is None or try_take() is not None)
+                    ):
                         self._held += 1
                         self.admitted_total += 1
                         self.wait_seconds_total += max(0.0, current - start)
@@ -159,7 +189,10 @@ class WorkerQueue:
 class QueueSet:
     """The gateway's queues, one per worker, made on first use."""
 
-    def __init__(self, seats: int) -> None:
+    def __init__(self, seats: int, discipline: str = "priority") -> None:
+        if discipline not in DISCIPLINES:
+            raise ValueError(f"ORCH_QUEUE={discipline!r}; expected one of {DISCIPLINES}")
+        self.discipline = discipline
         self.seats = max(1, int(seats))
         self._queues: dict[str, WorkerQueue] = {}
         self._lock = threading.Lock()
@@ -168,7 +201,7 @@ class QueueSet:
         with self._lock:
             queue = self._queues.get(worker_id)
             if queue is None:
-                queue = WorkerQueue(worker_id, self.seats)
+                queue = WorkerQueue(worker_id, self.seats, discipline=self.discipline)
                 self._queues[worker_id] = queue
             return queue
 

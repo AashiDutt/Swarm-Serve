@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import select
+import socket
+import threading
 import time
 from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -63,6 +66,11 @@ def _assistant_text(body: dict) -> str:
 
 def sse_from_completion(body: dict, *, model: str = "text") -> bytes:
     text = _assistant_text(body)
+    delta: dict = {"role": "assistant", "content": text}
+    first = (body.get("choices") or [{}])[0]
+    calls = (first.get("message") or {}).get("tool_calls") if isinstance(first, dict) else None
+    if calls:
+        delta["tool_calls"] = calls
     chunk = {
         "id": body.get("id") or "orch",
         "object": "chat.completion.chunk",
@@ -70,8 +78,8 @@ def sse_from_completion(body: dict, *, model: str = "text") -> bytes:
         "choices": [
             {
                 "index": 0,
-                "delta": {"role": "assistant", "content": text},
-                "finish_reason": "stop",
+                "delta": delta,
+                "finish_reason": first.get("finish_reason") or "stop",
             }
         ],
     }
@@ -92,12 +100,19 @@ class SSEStream:
         self.handler = handler
         self.model = model
         self.started = False
+        self.sent_tools = False
         self.id = "orch"
 
     def send(self, piece: str) -> None:
         if not self.started:
             self._open()
         self._chunk({"delta": {"content": piece}})
+
+    def send_tools(self, deltas: list) -> None:
+        if not self.started:
+            self._open()
+        self.sent_tools = True
+        self._chunk({"delta": {"tool_calls": deltas}})
 
     def _open(self) -> None:
         h = self.handler
@@ -142,7 +157,7 @@ class SSEStream:
             if isinstance(msg, dict) and msg.get("tool_calls"):
                 tool_calls = msg["tool_calls"]
         last: dict = {"delta": {}, "finish_reason": finish_reason}
-        if tool_calls:
+        if tool_calls and not self.sent_tools:
             last["delta"] = {"tool_calls": tool_calls}
         self._chunk(last)
         if body.get("usage"):
@@ -152,6 +167,42 @@ class SSEStream:
                 )
             )
         self._write(b"data: [DONE]\n\n")
+
+
+class Watch:
+    """Cancels a request when its caller hangs up.
+
+    The request body has been read, so a readable socket with nothing in it
+    means the other end closed. Without this the gateway noticed only when it
+    tried to write a token, and a request still queued or still in prefill
+    kept its place for nobody.
+    """
+
+    PERIOD_S = 0.1
+
+    def __init__(self, conn: socket.socket, cancel) -> None:
+        self.conn, self.cancel = conn, cancel
+        self._stop = threading.Event()
+
+    def __enter__(self) -> "Watch":
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.PERIOD_S):
+            try:
+                ready, _, _ = select.select([self.conn], [], [], 0)
+                if ready and self.conn.recv(1, socket.MSG_PEEK) == b"":
+                    self.cancel.cancel()
+                    return
+            except (OSError, ValueError):
+                self.cancel.cancel()
+                return
 
 
 def listed_models() -> dict:
@@ -302,7 +353,12 @@ class Handler(BaseHTTPRequestHandler):
         if payload.get("stream"):
             stream = SSEStream(self, model=str(payload.get("model") or "text"))
             req.on_token = stream.send
-        resp = self.overflow.send(req)
+            req.on_tool_delta = stream.send_tools
+        with Watch(self.connection, req.cancel):
+            resp = self.overflow.send(req)
+        if resp.status == 499:
+            self.close_connection = True
+            return
         if stream is not None and stream.started:
             # Headers and at least one token are already on the wire. The
             # status can no longer change, so close the stream and stop.

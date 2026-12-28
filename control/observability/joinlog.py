@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,7 @@ class JoinLog:
         gateway_s: float,
         estimate_s: float | None = None,
         controls: str | None = None,
+        arm: dict | None = None,
     ) -> None:
         """Record one gateway decision.
 
@@ -94,6 +96,14 @@ class JoinLog:
                 "estimate_s": None if estimate_s is None else round(float(estimate_s), 4),
                 "attributed": identity is not None,
                 "controls": controls,
+                "at": round(time.time(), 3),
+                "reserved_output": getattr(req, "reserved_output", None),
+                "output_tokens": getattr(req, "output_tokens", None),
+                "cached_tokens": getattr(req, "cached_tokens", None),
+                "expected_cached": (getattr(req, "matched", None) or {}).get(pod),
+                "queue_s": getattr(req, "queue_s", None),
+                "engine_ttft_s": getattr(req, "engine_ttft_s", None),
+                **(arm or {}),
             }
             if identity is not None:
                 event.update(identity.to_event())

@@ -87,6 +87,7 @@ class MemoryStore:
         self._errors: list[dict] = []
         self._leases: dict[str, dict] = {}
         self._lease_counts: dict[str, int] = {}
+        self._lease_seen: set[str] = set()
         self._lease_lock = threading.Lock()
 
     def replace_fleet(self, samples: list[ReplicaSample]) -> None:
@@ -206,6 +207,7 @@ class MemoryStore:
                 "expires_at": now + float(ttl_s),
             }
             self._leases[lease_id] = row
+            self._lease_seen.add(worker_id)
             self._count(RESERVED)
             return Lease(**row)
 
@@ -227,6 +229,9 @@ class MemoryStore:
             if row is None or row["state"] not in HOLDING:
                 return False          # idempotent: already released or expired
             row["state"] = RELEASED
+            # Forgotten, not kept. Every waiting request sums the held rows
+            # many times a second, and a run makes thousands of leases.
+            del self._leases[lease_id]
             self._count(RELEASED)
             return True
 
@@ -256,7 +261,7 @@ class MemoryStore:
         like a scrape failure.
         """
         with self._lease_lock:
-            return sorted({str(row["worker_id"]) for row in self._leases.values()})
+            return sorted(self._lease_seen)
 
     def reset(self) -> None:
         self.__init__()
