@@ -239,3 +239,17 @@ def test_a_reply_without_a_tool_makes_the_next_one_need_a_tool(tmp_path):
     assert agent._payload(call)["tool_choice"] == "auto"
     agent.messages.append({"role": "user", "content": NUDGE})
     assert agent._payload(call)["tool_choice"] == "required"
+
+
+def test_the_gpu_exporter_feeds_every_gpu_panel():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("gpu", ROOT / "cluster/monitoring/gpu_exporter.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    text = module.page("97, 38000, 10000, [N/A], 71\n")
+    assert series(text, "DCGM_FI_DEV_GPU_UTIL") == 97
+    assert series(text, "DCGM_FI_DEV_POWER_USAGE") is None
+    wanted = {t["expr"] for p in five.build("hardware")["panels"] for t in p["targets"]
+              if t["expr"].startswith("DCGM")}
+    assert wanted == set(module.FIELDS.values())
