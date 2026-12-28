@@ -334,8 +334,10 @@ them in question tasks where agents repeated one reply for ten turns. After
 such a turn the engine must now return a tool call.
 
 **Changed after the second trial and part of run 1 (2026-12-28).** 9 of the
-first 13 tasks in run 1 expired, and 8 of those never reached the GPU: the only
-swarm was busy with one hard task, and the 20 s spacing filled its line. Such a
+first 13 tasks in run 1 expired. The only swarm was busy with one hard task, and
+the 20 s spacing filled its line, so 8 of the 9 started with only 20 to 32 s of
+their 120 s left. (An earlier version said that these never reached the GPU. That
+was wrong: each made 10 to 43 model calls.) Such a
 count measures the harness and not the serving system. A swarm now takes its
 next task when it is free, and the 120 s start then. The number of tasks tried
 therefore differs between runs, so the score is tasks solved and not a share.
@@ -353,6 +355,11 @@ controls on) and 15 (one agent, controls off) use the same tasks, seed, load and
 frozen target. Runs 13 and 14 differ in the gateway only. If run 13 does as well
 as run 14 and runs 5 and 6, small teams explain the gain, and the report must
 say so. These runs were chosen after seeing results, and each runs once.
+
+**What the runs showed.** See `report/RESULTS.md`. In short: the full system
+solved 31 and 34 tasks against 16 and 16. Small teams explain most of that gain.
+At the same team size, the gateway rules stopped preemption and raised the cache
+hit rate, and did not clearly solve more tasks (28 off, 30 on, one run each).
 
 ## Rules set before the run
 

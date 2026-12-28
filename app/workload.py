@@ -329,7 +329,7 @@ async def run(
                     break
                 # A swarm works on one task at a time, so the clock of a task
                 # starts when the swarm takes it. Counted from the planned
-                # time, one slow task expired the six behind it, on an idle GPU.
+                # time, one slow task left the ones behind it 20 of their 120 s.
                 job = replace(job, due_s=clock())
                 size = team
                 if adaptive:
