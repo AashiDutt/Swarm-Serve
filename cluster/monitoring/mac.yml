@@ -7,8 +7,10 @@ services:
     command: !override
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
+      # The default is 15 days, and then the saved charts would be deleted.
+      - --storage.tsdb.retention.time=10y
   grafana:
     network_mode: bridge
-    ports: ["127.0.0.1:3000:3000"]
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3000}:3000"]
     environment: {GF_SERVER_HTTP_ADDR: 0.0.0.0}
     extra_hosts: !override ["box:host-gateway"]

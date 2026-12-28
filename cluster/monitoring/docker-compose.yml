@@ -17,6 +17,8 @@ services:
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
+      # The default is 15 days, and then the saved charts would be deleted.
+      - --storage.tsdb.retention.time=10y
       - --web.listen-address=${LISTEN:-127.0.0.1}:9090
     extra_hosts: ["box:${BOX:-127.0.0.1}"]
   grafana:

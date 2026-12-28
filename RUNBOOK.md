@@ -131,7 +131,20 @@ On the **[laptop]**, in two terminals, then open http://localhost:8501.
 
 You must see 12 `run-` folders, `proofs`, `report.md` and `calibration.json`.
 
-**4.2 [console]** **Terminate** the instance. Do this only after 4.1. A
+**4.2 Save the dashboards.** Do this only after all runs end, because it stops
+Prometheus for a moment.
+
+    # box
+    sudo bash cluster/monitoring/charts.sh save
+    # laptop
+    scp -i "$LAMBDA_SSH_KEY" "$LAMBDA:tinyharness-lab/results/charts.tar.gz" results/
+    bash cluster/monitoring/charts.sh open
+
+Open http://127.0.0.1:3000 and set the time range to the time of the run. Check
+that the charts have data before 4.3. `close` stops the local dashboards and
+keeps the file. Docker must run on the laptop.
+
+**4.3 [console]** **Terminate** the instance. Do this only after 4.1 and 4.2. A
 shutdown from inside the box does not stop the bill.
 
 ## 5. Read the results

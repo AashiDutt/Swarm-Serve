@@ -25,7 +25,7 @@ import urllib.request
 import uuid
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -165,7 +165,7 @@ async def run_job(
     record: Callable[[dict], None], clock: Callable[[], float], slo_s: float,
     emit: Callable[[dict], None] = lambda event: None, keep: Path | None = None,
 ) -> Outcome:
-    """A swarm's race on one task: the first agent to finish ends it."""
+    """A swarm's race on one task: the first agent to finish with work ends it."""
     out = Outcome(job.index, job.swarm, job.task.id, job.task.family, job.background, job.due_s,
                   started_s=clock(), agents=size)
     work = keep or Path(tempfile.mkdtemp(prefix=f"job-{job.index}-"))
@@ -180,7 +180,8 @@ async def run_job(
         result = await agent.run()
         results[number] = result
         out.agent_ends[str(number)] = result.ended
-        if result.usable:
+        # "Finished" with nothing changed must not stop agents still at work.
+        if result.usable and (result.edits or job.task.family == "repo_qa"):
             order.append(number)
             for other in controller.run_state.board.tasks:
                 if other != label.split(":", 1)[0]:
@@ -323,21 +324,22 @@ async def run(
         async def swarm(number: int, client: httpx.AsyncClient) -> None:
             for job in (j for j in jobs if j.swarm == number):
                 await asyncio.sleep(max(0.0, job.due_s - clock()))
-                if clock() >= job.due_s + slo_s:
-                    # The swarm was still busy with earlier work.
-                    result = Outcome(job.index, number, job.task.id, job.task.family,
-                                     job.background, job.due_s)
-                else:
-                    size = AGENTS_PER_SWARM
-                    if adaptive:
-                        size = swarm_size(await asyncio.to_thread(read_load, url))
-                    stats.active += size
-                    try:
-                        result = await run_job(job, url=url, run_id=run_id, size=size,
-                                               client=client, record=record, clock=clock,
-                                               slo_s=slo_s)
-                    finally:
-                        stats.active -= size
+                if clock() >= arrivals_s:
+                    break
+                # A swarm works on one task at a time, so the clock of a task
+                # starts when the swarm takes it. Counted from the planned
+                # time, one slow task expired the six behind it, on an idle GPU.
+                job = replace(job, due_s=clock())
+                size = AGENTS_PER_SWARM
+                if adaptive:
+                    size = swarm_size(await asyncio.to_thread(read_load, url))
+                stats.active += size
+                try:
+                    result = await run_job(job, url=url, run_id=run_id, size=size,
+                                           client=client, record=record, clock=clock,
+                                           slo_s=slo_s)
+                finally:
+                    stats.active -= size
                 outcomes.append(result)
                 good = result.outcome == "solved" and result.in_slo
                 stats.add("swarm_tasks_total", outcome="solved_in_slo" if good else result.outcome)
@@ -351,7 +353,7 @@ async def run(
         server.shutdown()
     solved = sum(o.outcome == "solved" and o.in_slo for o in outcomes)
     meta = {
-        "run_id": run_id, "jobs": len(jobs), "solved_in_slo": solved, "duration_s": clock(),
+        "run_id": run_id, "jobs": len(outcomes), "solved_in_slo": solved, "duration_s": clock(),
         "swarms": swarms, "background_swarms": background, "adaptive": adaptive,
         "task_every_s": every_s, "arrivals_s": arrivals_s, "slo_s": slo_s, "seed": seed,
         "split": split or "all but pilot", "sandbox": isolation(),

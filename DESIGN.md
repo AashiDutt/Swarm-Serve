@@ -285,7 +285,7 @@ is corrected. A new engine process clears its worker's records.
 **Agents are real, and their work is graded.** They use six tools through the
 gateway. A task counts only if its hidden test passes, the repository's own
 suite still passes from a clean copy, and both are inside the SLO. The clock
-starts when the task is due. Refused, expired and unfinished tasks are
+starts when a swarm takes the task. Refused, expired and unfinished tasks are
 failures. Model-written code runs without credentials, with limits and with no
 network; each run records which network block was in force.
 
@@ -332,6 +332,17 @@ that approved it. Both now use 20 s, and one preemption no longer counts as
 overload. In the same trial 109 of 545 replies had no valid tool call, 90 of
 them in question tasks where agents repeated one reply for ten turns. After
 such a turn the engine must now return a tool call.
+
+**Changed after the second trial and part of run 1 (2026-12-28).** 9 of the
+first 13 tasks in run 1 expired, and 8 of those never reached the GPU: the only
+swarm was busy with one hard task, and the 20 s spacing filled its line. Such a
+count measures the harness and not the serving system. A swarm now takes its
+next task when it is free, and the 120 s start then. The number of tasks tried
+therefore differs between runs, so the score is tasks solved and not a share.
+This is a closed loop: slow serving also lowers the load that is offered, so a
+gain from the controls may look smaller than it is. In the same run an agent that
+finished without a change stopped four that were still at work. That no longer
+ends a task. The incomplete run 1 is not used.
 
 ## Rules set before the run
 

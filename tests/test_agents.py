@@ -145,6 +145,35 @@ def test_the_first_finisher_wins_and_the_others_are_cancelled(monkeypatch):
     assert time.monotonic() - began < 5
 
 
+def test_an_empty_finish_does_not_stop_the_others(monkeypatch):
+    async def fake(self):
+        await asyncio.sleep(0.05 if self.number == 2 else 0.3)
+        return Result(self.number, ended="finish", edits=0 if self.number == 2 else 1)
+
+    monkeypatch.setattr(workload.Agent, "run", fake)
+    monkeypatch.setattr(workload, "grade", lambda task, tree, best, work: {
+        "outcome": "solved" if best and best.edits else "no_answer"})
+    began = time.monotonic()
+    out = asyncio.run(workload.run_job(
+        workload.Job(0, 0, BUG, 0.0, False), url="http://x", run_id="r", size=5, client=None,
+        record=lambda row: None, clock=lambda: time.monotonic() - began, slo_s=10))
+    assert out.outcome == "solved"
+
+
+def test_a_slow_task_does_not_expire_the_ones_behind_it(monkeypatch, tmp_path):
+    async def slow(job, *, clock, slo_s, **_):
+        began = clock()
+        await asyncio.sleep(0.5)
+        return workload.Outcome(job.index, job.swarm, job.task.id, job.task.family,
+                                job.background, job.due_s, began, clock(), 5, "solved",
+                                clock() - job.due_s <= slo_s)
+
+    monkeypatch.setattr(workload, "run_job", slow)
+    meta = asyncio.run(workload.run(url="http://x", out=tmp_path, swarms=1, background=0,
+                                    adaptive=False, every_s=0.1, arrivals_s=1.2, slo_s=0.7))
+    assert meta["jobs"] == meta["solved_in_slo"] == 3
+
+
 # ------------------------------------------------------------ the experiment
 
 def test_the_experiment_file_is_the_agreed_matrix():

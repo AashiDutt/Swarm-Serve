@@ -31,9 +31,9 @@ reference:
     swarms: 5               # x 5 agents. The trial may raise it, for all runs
     background: 1           # how many of the swarms are batch work
     adaptive: true          # swarm size follows the load; false = always 5
-    task_every_s: 20        # one new task per swarm, in the trial too
-    arrivals_s: 300         # tasks arrive for this long
-    slo_s: 120              # and each has this long, so a run is 7 minutes
+    task_every_s: 20        # at most, per swarm. A busy swarm takes its next when free
+    arrivals_s: 300         # swarms take new tasks for this long
+    slo_s: 120              # and each task has this long, so a run is 7 minutes
     seed: 7
 
 # Set from the trial and then frozen: target = factor x the live p95 TTFT of
