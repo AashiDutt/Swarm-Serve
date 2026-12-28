@@ -70,9 +70,9 @@ class Session:
             if e["kind"] == "request":
                 row["Step"] = e["step"] + 1
                 if e["state"] == "sent":
-                    row["State"] = "waiting for the model"
+                    row["State"] = "waiting"
                 elif e["state"] == "served":
-                    row["State"] = "thinking done"
+                    row["State"] = "answered"
                     row["TTFT (s)"] = e["ttft_s"] and round(e["ttft_s"], 2)
                     row["Tokens"] += e["tokens"]
                 elif e["state"] != "cancelled":
