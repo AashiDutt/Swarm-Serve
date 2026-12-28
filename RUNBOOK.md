@@ -126,7 +126,7 @@ On the **[laptop]**, in two terminals, then open http://localhost:8501.
 **4.1 [laptop]** Copy the results and check that the archive is whole.
 
     cd ~/Desktop/tinyharness-lab && source .env && mkdir -p results
-    scp -i "$LAMBDA_SSH_KEY" "$LAMBDA:tinyharness-lab/results/capstone.tar.gz" results/
+    scp -i "$LAMBDA_SSH_KEY" "${LAMBDA}:tinyharness-lab/results/capstone.tar.gz" results/
     tar -xzf results/capstone.tar.gz -C results && ls results/capstone
 
 You must see 12 `run-` folders, `proofs`, `report.md` and `calibration.json`.
@@ -137,7 +137,7 @@ Prometheus for a moment.
     # box
     sudo bash cluster/monitoring/charts.sh save
     # laptop
-    scp -i "$LAMBDA_SSH_KEY" "$LAMBDA:tinyharness-lab/results/charts.tar.gz" results/
+    scp -i "$LAMBDA_SSH_KEY" "${LAMBDA}:tinyharness-lab/results/charts.tar.gz" results/
     bash cluster/monitoring/charts.sh open
 
 Open http://127.0.0.1:3000 and set the time range to the time of the run. Check
