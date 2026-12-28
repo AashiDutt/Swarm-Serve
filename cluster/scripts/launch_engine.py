@@ -89,7 +89,7 @@ def render(
     """The argv for one replica, or a LaunchError naming what is missing."""
     unresolved: list[str] = []
     argv = ["vllm", "serve", model or "<model.repo UNPINNED>"]
-    argv += ["--host", "0.0.0.0", "--port", str(manifest["port"])]
+    argv += ["--host", "127.0.0.1", "--port", str(manifest["port"])]
 
     for key, value in (manifest.get("args") or {}).items():
         if value == FROM_PINS:
