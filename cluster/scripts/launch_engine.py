@@ -197,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.no_prefix_caching:
         # Leaving the flag out is not enough: caching is on by default.
         argv_out = [
-            "--no-enable-prefix-caching" if a == "--enable-prefix-caching" else a for a in argv_out
+            "--disable-prefix-caching" if a == "--enable-prefix-caching" else a for a in argv_out
         ]
     env = environment(manifest, pins_data)
     line = f"CUDA_VISIBLE_DEVICES={env['CUDA_VISIBLE_DEVICES']} " + shlex.join(argv_out)

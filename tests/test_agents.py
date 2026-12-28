@@ -214,3 +214,15 @@ def test_the_committed_dashboards_are_current(tmp_path):
 def test_tool_schemas_match_the_tools():
     for tool in TOOLS:
         assert callable(getattr(Tools, tool["function"]["name"]))
+
+
+def test_the_page_opens_without_a_gateway_and_says_so():
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+
+    page = AppTest.from_file(str(ROOT / "ui/app.py"), default_timeout=30)
+    page.run()
+    page.sidebar.text_input[0].set_value("http://127.0.0.1:9").run()
+    assert not page.exception
+    assert "No gateway" in page.error[0].value
+    assert not page.sidebar.button[0].disabled

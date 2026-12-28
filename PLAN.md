@@ -4,8 +4,13 @@ This replaces the earlier two-GPU plan, which is in git history (`f7c8ea6`).
 
 | Layer | Status |
 |---|---|
-| 1. Capacity | done |
-| 2 to 11 | not started |
+| 1 to 7, on the laptop | done and rehearsed on stub engines |
+| 8 to 11, on the GPU | not started. **No GPU result exists yet** |
+
+**Revised 2026-12-28 after two outside reviews.** The GPU part is now 12 runs
+and 3 proof sessions, in `experiments/capstone.yaml`, for 3 to 4 GPU hours.
+That replaces steps 8 to 11 below, and `DESIGN.md` Part 3 gives the reasons.
+The older text stays as the record of what was planned.
 
 ## Context
 
@@ -37,7 +42,11 @@ We pick one GPU before measuring and never mix results from both. A Lambda listi
 
 **Paper sizing per worker** (42.5% of the GPU each, 144 KiB per token, 4,500-token agents, 1,500 shared):
 
-| Pool | Tokens per worker | Agents on both workers, no reuse | With reuse |
+These are simultaneous resident sequences, which means requests that hold KV at
+the same moment. An agent that runs a tool holds none, so the number of agents
+that can be active is higher.
+
+| Pool | Tokens per worker | Sequences on both workers, no reuse | With reuse |
 |---|---|---|---|
 | Full | about 82,600 | 36 | 54 |
 | 40% | about 33,000 | 14 | 20 |

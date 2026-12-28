@@ -262,11 +262,75 @@ about Cv² is made until the GPU run.**
   `box.sh trial` checks the rate before the full run.
 - Python 3.11 or later is needed, so the image must be Lambda Stack 24.04.
 
+## Part 3. Revision after two reviews (2026-12-28)
+
+Two outside reviews of the plan came before any GPU was rented. This is what
+changed, and what did not.
+
+**Admission reserves before it sends.** One request takes two leases together
+or none: KV tokens on its worker, and prefill work on the GPU. The second is
+shared by both workers, because the chip is one. No capacity means wait, not
+refuse. Every ending gives the leases back in one place.
+
+**The reservation is what the answer should take.** It is the rolling p95 per
+agent role and kind of task, plus a fifth. The tenant quota still charges the
+maximum, because a quota is a price and a reservation is a prediction.
+
+**Prefixes are tracked as the engine tracks them:** a chain of token blocks of
+the rendered prompt. The old key was a hash of all messages but the last, and
+it changed on every turn, so an agent never matched its own last turn. Each
+answer reports `cached_tokens`; fewer than expected is a ghost, and the record
+is corrected. A new engine process clears its worker's records.
+
+**Agents are real, and their work is graded.** They use six tools through the
+gateway. A task counts only if its hidden test passes, the repository's own
+suite still passes from a clean copy, and both are inside the SLO. The clock
+starts when the task is due. Refused, expired and unfinished tasks are
+failures. Model-written code runs without credentials, with limits and with no
+network; each run records which network block was in force.
+
+**The turn loop is ours, and the team is TinyHarness's.** Its default prompt is
+2,515 tokens, 30% of the window, and it contains the working directory, so two
+agents would share no prefix. `SwarmController` still runs the team.
+
+**A swarm is a race.** Several agents try the same task alone and the first to
+finish stops the others. Adaptive size is 5, 3, 2 or 1 by the share of KV that
+is promised, and 1 when anything waits. More agents may solve more tasks or may
+only use more GPU. Run 11 against runs 5 and 6 is there to show which.
+
+**Not adopted:** a physical CUDA out-of-memory. Run 12 shrinks the pool inside
+vLLM instead, which causes preemption without a crash. Also out: Kubernetes, a
+second GPU or model, KV transfer, a five-point load curve, and the optimizer.
+
+**Corrected.** Kingman gives the wait, so the response time at utilisation ρ is
+`1 + ρ/(1-ρ) × (Ca² + Cs²)/2`. The old code multiplied the whole `1/(1-ρ)`, and
+gave 16.75x where the course says 14.4x. Both needed Cs² of the service time;
+we had used the Cv² of TTFT, which already contains the waiting.
+
+**Faults the rehearsal found.** Every test passed before each of these.
+
+- **All controls on served nothing.** The deadline check assumed the longest
+  allowed answer until it had evidence. That was 61 s against a 60 s limit, so
+  it refused every request and never got evidence. It now uses the median
+  length seen, and refuses on length only once there is evidence.
+- Requests without an `id` all got the same one and pushed each other out of
+  the queue. An OpenAI `user` field had the same effect.
+- An engine that died in the middle of an answer looked like a short answer.
+- A body that was not JSON closed the connection without a reply.
+- The flag to turn prefix caching off was spelled for another vLLM version.
+  Read from the 0.36.0 documentation, not from a run.
+
+**What a stub cannot show:** answer quality, contention between two workers on
+one chip, real KV behaviour, and whether vLLM stops work when a client leaves.
+Proof V3 tests the last one on the GPU.
+
 ## Rules set before the run
 
-- **Overloaded means both**, with controls off, over a steady 5 minutes: live-user p95 `orch_ttft_seconds` is at least 2x its 5-agent value, **and** vLLM reports waiting requests in at least half the scrapes. If 25 agents fail this, add 2 swarms at a time up to 45, and report the count used.
-- **`p99_spread` target:** live-user p99 at 5 agents, times the slowdown measured on our own curve at 80% load. Frozen before the 25-agent runs. Cv² explains the number, and the baseline anchors it.
-- **Noise:** show all three repeats and their range, never the mean alone. If two settings' ranges overlap, we say no difference was shown. Three repeats is a small sample, and we say that too.
+- **Overloaded means both**, with controls off, over a steady 5 minutes: live-user p95 TTFT, counted from the first try of each turn, is at least 2x its 5-agent value, **and** vLLM reports waiting requests in at least half the scrapes or preempts. The trial uses 1 minute of arrivals on the 8 pilot tasks, which the runs never use. If 25 agents fail this, add 2 swarms at a time up to 45, and report the count used.
+- **Latency target:** 2x the 5-agent live p95 TTFT from the trial, never under 0.5 s, then frozen. The gate acts on a rolling p95 with at least 30 samples and reopens below 80% of the target. p99 is reported and never acted on, because a minute here holds too few requests.
+- **Main score:** tasks solved inside the SLO, for each hour of the one physical GPU.
+- **Noise:** two repeats for the main arms and one for each ablation. The report lists every repeat. It calls a difference visible only outside the range of the repeats, and claims no significance.
+- **Overflow is off** in every measured run. The proof session alone turns it on.
 
 ## Scope
 

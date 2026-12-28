@@ -3,8 +3,17 @@
 Run the steps in order. **[laptop]** is a terminal on the Mac. **[box]** is the
 rented GPU instance. **[console]** is the Lambda web page.
 
-One profile takes about 2 hours and $2 to $3. All three take about 5 hours and
-$5 to $6. These are estimates at $1.09 an hour. Nothing has run on a GPU yet.
+Plan for 3 to 4 hours, which is about $3.30 to $4.40 at $1.09 an hour. Allow
+5 hours. The guard stops everything at $20. These are estimates. Nothing has
+run on a GPU yet.
+
+## 0. Rehearse on the laptop
+
+**0.1 [laptop]** All 12 runs and 3 proofs on fake engines, about 10 minutes.
+The numbers mean nothing; the point is that every step works.
+
+    cd ~/Desktop/tinyharness-lab
+    python3 benchmarks/run_all.py --stub --output results/rehearsal
 
 ## 1. Get the GPU
 
@@ -46,11 +55,11 @@ Wait for **Running**, then copy the IP address. Billing has started.
 press Enter. The key does not show.
 
     read -rs LAMBDA_CLOUD_API_KEY && export LAMBDA_CLOUD_API_KEY
-    nohup bash cluster/scripts/budget_guard.sh --rate 1.09 --cap 15 --started-at "$(date -d "$(uptime -s)" +%s)" > ~/guard.log 2>&1 &
+    nohup bash cluster/scripts/budget_guard.sh --rate 1.09 --cap 20 --started-at "$(date -d "$(uptime -s)" +%s)" > ~/guard.log 2>&1 &
     sleep 5; cat ~/guard.log
 
 You must see `key accepted`. If the console shows another price, change
-`--rate`. At $15 the guard terminates the instance, and all data on it is lost.
+`--rate`. At $20 the guard terminates the instance, and all data on it is lost.
 
 **2.4 [box]** Install vLLM. About 10 minutes.
 
@@ -71,64 +80,68 @@ also downloads the model (about 8 GB).
 
 ## 3. Run the experiment
 
-`constrained` is the main experiment, so do it first.
+**3.1 [box]** Optional: start the dashboards.
 
-**3.1 [box]** Start the two vLLM workers.
+    docker compose -f cluster/monitoring/docker-compose.yml --profile gpu up -d
 
-    bash cluster/scripts/box.sh engines constrained
+To see them, open a second terminal on the **[laptop]**, then
+http://127.0.0.1:3000.
 
-**3.2 [box]** Do a short trial with 5 agents and then 25 agents.
+    source .env && ssh -i "$LAMBDA_SSH_KEY" -N -L 3000:127.0.0.1:3000 "$LAMBDA"
 
-    bash cluster/scripts/box.sh trial constrained
+If Docker does not work on the box, go on without it. Every run also saves all
+the metrics pages and the GPU readings in its own folder.
 
-| What you see | What to do |
-|---|---|
-| 25-agent p95 is at least 2x the 5-agent p95 | Continue |
-| The two are about the same | Use `RATE=0.2 TURNS=60` |
-| 5 agents already show `runner late` of seconds | Use `RATE=0.05 TURNS=15` |
+**3.2 [box]** Do everything: trial, 12 runs, 3 proofs, report.
 
-Repeat the trial with the new value in front of the command. Use the same
-value for every profile.
+    bash cluster/scripts/box.sh run
 
-**3.3 [box]** Do the full set: 12 runs, about 70 minutes.
+| Stage | What it does | Time |
+|---|---|---|
+| trial | Finds the load that overloads the GPU, sets the latency target, freezes both | 10 to 20 min |
+| runs | The 12 runs in `experiments/capstone.yaml`, 7 minutes each | about 100 min |
+| proofs | Cold and warm, overload and overflow, failure and cancel | about 25 min |
 
-    bash cluster/scripts/box.sh run constrained
+If it stops, give the same command again. Finished runs are kept. No new run
+starts after 3 hours, so the proofs and the export always have time.
 
-Each of 3 repeats has 5 agents as the baseline, then 25 agents with controls
-`off`, `admit` and `on`.
+Look at the trial before you leave it alone. If it prints `the overload rule
+was NOT met`, stop with Ctrl-C and read `calibration.json` before you pay for the 12 runs.
 
-**3.4 [box]** Optional. Repeat for the other two memory sizes.
+**3.3 [box]** Optional: the overflow proof uses Modal only if
+`OVERFLOW_BASE_URL` is set in this shell. Without it, that one claim reads
+`not tested`. The measured runs never overflow.
 
-    bash cluster/scripts/box.sh engines normal && bash cluster/scripts/box.sh run normal
-    bash cluster/scripts/box.sh engines severe && bash cluster/scripts/box.sh run severe
+**3.4 [box]** Optional: show the app. Stop with Ctrl-C.
+
+    bash cluster/scripts/box.sh serve normal
+
+On the **[laptop]**, in two terminals, then open http://localhost:8501.
+
+    source .env && ssh -i "$LAMBDA_SSH_KEY" -N -L 8080:127.0.0.1:8080 "$LAMBDA"
+    python3 -m streamlit run ui/app.py
 
 ## 4. Save the results, then stop the bill
 
-**4.1 [laptop]** In a new terminal, copy the results down.
+**4.1 [laptop]** Copy the results and check that the archive is whole.
 
-    cd ~/Desktop/tinyharness-lab && source .env
-    for d in results metrics logs; do rsync -av -e "ssh -i $LAMBDA_SSH_KEY" "$LAMBDA:tinyharness-lab/$d/" "$d/"; done
-    ls results/load-*.jsonl
+    cd ~/Desktop/tinyharness-lab && source .env && mkdir -p results
+    scp -i "$LAMBDA_SSH_KEY" "$LAMBDA:tinyharness-lab/results/capstone.tar.gz" results/
+    tar -xzf results/capstone.tar.gz -C results && ls results/capstone
 
-You must see 12 files for each profile, plus the 2 trial files.
+You must see 12 `run-` folders, `proofs`, `report.md` and `calibration.json`.
 
 **4.2 [console]** **Terminate** the instance. Do this only after 4.1. A
 shutdown from inside the box does not stop the bill.
 
 ## 5. Read the results
 
-**5.1 [laptop]**
+**5.1 [laptop]** Open `results/capstone/report.md`. To make it again:
 
-    for f in results/load-constrained-*.jsonl; do echo "## $f"; python3 -m control.observability.analyse "$f"; done
+    python3 -m benchmarks.report --config experiments/capstone.yaml --output results/capstone
 
-**5.2 [laptop]** Open `notebook/part5.ipynb` and run all the cells.
-
-Show all three repeats, not only the mean. If the ranges of two arms overlap,
-say that no difference was shown. Record null results in `DESIGN.md`.
-
-`deep` requests (about 1 in 10) are longer than the 8,192-token window. The
-gateway refuses them as `over_model_len`, and the report counts them under
-`failed`. That is expected.
+The main arms have two repeats and the others have one. That shows a
+direction and never significance. Record null results in `DESIGN.md`.
 
 ## If something fails
 
@@ -137,5 +150,6 @@ gateway refuses them as `over_model_len`, and the report counts them under
 | `Permission denied (publickey)` | The instance has a different key. Launch again with the key from 1.1 |
 | `nvidia-smi` not found | Wrong image. Terminate and launch again |
 | `torch cannot see the GPU` | The driver is older than this vLLM needs. Try `VLLM_VERSION=0.31.0 bash cluster/scripts/lambda_setup.sh` |
-| A worker does not start | Read `logs/engine-0.log` or `logs/engine-1.log` |
-| `results for ... exist` | Put `OVERWRITE=1` in front of the command |
+| A worker does not start | Read `results/capstone/logs/engine-0.log`, or `logs/engine-0.log` during `pin` |
+| `something already answers on ...` | An older worker still runs. `bash cluster/scripts/box.sh stop`, then try again |
+| One run says `FAILED` | Read its `error.txt`. The other runs go on. The same command tries it again |
