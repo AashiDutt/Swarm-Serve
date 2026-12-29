@@ -142,7 +142,9 @@ class Rules:
 
     def at_the_door(self) -> None:
         self.refused("A request that cannot fit the context window is refused", "over_model_len",
-                     lambda: ask(GATEWAY, prose(7000)[:38_000], max_tokens=1024))
+                     # One token per word: 6,000 + 4,096 is over 8,192 with the real
+                     # tokenizer too, and the text stays under the guardrail limit.
+                     lambda: ask(GATEWAY, prose(6000), max_tokens=4096))
         self.refused("A deadline that cannot be met is refused", "deadline_unmeetable",
                      lambda: ask(GATEWAY, prose(600), timeout_s=0.01))
 
