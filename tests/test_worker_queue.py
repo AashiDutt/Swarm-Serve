@@ -9,7 +9,7 @@ import pytest
 
 from control.gateway.metrics import METRICS
 from control.gateway.signals import BATCH_PENALTY_S, queue_key
-from control.gateway.workerqueue import QueueSet, WorkerQueue, _Item
+from control.gateway.workerqueue import QueueSet, Ramp, WorkerQueue, _Item
 
 
 def _item(rid: str, tenant: str, deadline: float, enqueued_at: float = 0.0) -> _Item:
@@ -227,3 +227,88 @@ def test_the_gateway_refuses_with_timeout_queue_when_the_seat_never_frees():
 
     METRICS.reset()
     reset_store()
+
+
+# --- why a request waits
+
+
+def _wait(q: WorkerQueue, waited: dict, *, name: str = "r", timeout_s: float = 0.4, **kw):
+    return q.acquire(request_id=name, tenant="live", timeout_s=timeout_s, waited=waited, **kw)
+
+
+def test_the_wait_names_what_was_missing() -> None:
+    q, waited = WorkerQueue("w0", seats=1), {}
+    assert _wait(q, {}) is None
+    assert _wait(q, waited) == "timeout_queue"
+    assert set(waited) == {"seat"} and 0.3 < waited["seat"] < 0.6
+
+    q, waited = WorkerQueue("w0", seats=1), {}
+    assert _wait(q, waited, try_take=lambda: None, short_of=lambda: "prefill") == "timeout_queue"
+    assert set(waited) == {"prefill"}
+    assert abs(sum(q.waited_on.values()) - q.waited_on["prefill"]) < 1e-9
+
+
+def test_a_request_behind_a_large_one_says_so() -> None:
+    q, head, second = WorkerQueue("w0", seats=2), {}, {}
+    big = threading.Thread(target=_wait, args=(q, head), kwargs={"name": "a", "try_take": lambda: None})
+    big.start()
+    time.sleep(0.05)
+    # A later deadline, so it stays behind the large one until that expires.
+    assert _wait(q, second, name="b", timeout_s=2.0) is None
+    big.join()
+    assert set(head) == {"kv"} and set(second) == {"behind"}
+
+
+# --- slow start
+
+
+def _ramp(seats: int = 32) -> Ramp:
+    ramp = Ramp(seats)
+    ramp.start(0.0)
+    return ramp
+
+
+def test_seats_open_step_by_step() -> None:
+    ramp, seen = _ramp(), []
+    for second in range(40):
+        for _ in range(4):
+            ramp.note(float(second), ok=True)
+        seen.append(ramp.limit)
+    assert list(dict.fromkeys(seen)) == [4, 8, 16, 24, 32]
+    assert not ramp.active and seen.index(32) == 20
+
+
+def test_an_idle_worker_and_a_new_one_are_not_ramped() -> None:
+    assert WorkerQueue("w0", 32).limit == 32
+    ramp = _ramp()
+    ramp.note(100.0, ok=True)               # one answer is no evidence
+    assert ramp.limit == 4
+
+
+def test_an_error_goes_back_and_slow_answers_hold_for_a_time() -> None:
+    ramp = _ramp()
+    for t in (1, 2, 3, 6):
+        ramp.note(float(t), ok=True)
+    assert ramp.limit == 8
+    ramp.note(7.0, ok=False)
+    assert ramp.limit == 4
+    seen = {}
+    for t in range(8, 40):
+        ramp.note(float(t), ok=True, slow=True)
+        seen.setdefault(ramp.limit, t)
+    assert seen[8] - 7 >= 20                # held, and not for ever
+
+
+def test_small_seat_counts_have_a_legal_ramp() -> None:
+    assert Ramp(1).steps == [1] and Ramp(8).steps == [4, 8]
+    ramp = _ramp(1)
+    assert not ramp.active and ramp.limit == 1
+
+
+def test_a_slow_start_holds_seats_back_and_says_why() -> None:
+    q, waited = WorkerQueue("w0", seats=32), {}
+    q.slow_start()
+    for i in range(4):
+        assert _wait(q, {}, name=str(i)) is None
+    assert q.busy_ramp
+    assert _wait(q, waited) == "timeout_queue" and set(waited) == {"ramp"}

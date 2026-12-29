@@ -102,6 +102,7 @@ class JoinLog:
                 "cached_tokens": getattr(req, "cached_tokens", None),
                 "expected_cached": (getattr(req, "matched", None) or {}).get(pod),
                 "queue_s": getattr(req, "queue_s", None),
+                "waited_on": {k: round(v, 4) for k, v in (getattr(req, "waited_on", None) or {}).items()},
                 "engine_ttft_s": getattr(req, "engine_ttft_s", None),
                 **(arm or {}),
             }

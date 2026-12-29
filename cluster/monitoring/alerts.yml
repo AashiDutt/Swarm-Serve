@@ -1,0 +1,57 @@
+# The four production alerts. Prometheus loads this file, see prometheus.yml.
+#
+#   Test:  bash cluster/monitoring/test_alerts.sh
+#   See:   http://127.0.0.1:9090/alerts, or the dashboard "6. Success and failures"
+#
+# Not here on purpose: "the GPU is busy". A busy GPU is what we pay for.
+groups:
+  - name: swarmserve
+    interval: 5s
+    rules:
+      # 1. The user waits. Both numbers come from the gateway: the p95 of live
+      # users over the last minute, and the target of this run (1.793 s in the
+      # 15 runs). With fewer than 30 answers the p95 is NaN and nothing fires.
+      - alert: LiveTTFTOverTarget
+        expr: orch_live_ttft_p95_seconds > on() group_left() (orch_ttft_target_seconds > 0)
+        for: 1m
+        labels: {severity: page, layer: gateway}
+        annotations:
+          summary: "Live users wait {{ $value | printf \"%.1f\" }} s for the first token (p95)"
+          action: "Look at 'Why requests wait'. For kv: run fewer agents. For seat or prefill: fewer or shorter prompts. Do not add a worker on the same GPU."
+
+      # 2. KV memory is full and vLLM throws work away. In the 15 GPU runs this
+      # was true in each overloaded run without controls, and in no run with them.
+      - alert: KVFullAndPreempting
+        expr: |
+          max_over_time(vllm:kv_cache_usage_perc[1m]) > 0.9
+            and on(instance) increase(vllm:num_preemptions_total[1m]) > 0
+        for: 30s
+        labels: {severity: page, layer: engine}
+        annotations:
+          summary: "{{ $labels.instance }}: the KV pool is full and vLLM preempts requests"
+          action: "Check that the controls are on: the gateway must hold requests before the pool is full. Then lower the number of agents or the output limit."
+
+      # 3. A worker is down, or it is up and its numbers stopped. The gateway
+      # sends no request to a worker that it cannot read.
+      - alert: WorkerDownOrStale
+        expr: |
+          up{job="vllm"} == 0
+            or on(instance) (time() - timestamp(vllm:num_requests_running{job="vllm"}) > 15)
+        for: 10s
+        labels: {severity: page, layer: engine}
+        annotations:
+          summary: "{{ $labels.instance }} gives no metrics"
+          action: "Read logs/engine-*.log and restart this worker. The other worker carries the load. The slow start opens the seats again in steps."
+
+      # 4. All is served and the work is not done. In the 15 GPU runs a normal
+      # share was 0.39 to 0.50.
+      - alert: SolvedTasksFall
+        expr: |
+          sum(increase(swarm_tasks_total{outcome="solved_in_slo"}[5m]))
+            / sum(increase(swarm_tasks_total[5m])) < 0.35
+            and sum(increase(swarm_tasks_total[5m])) >= 8
+        for: 1m
+        labels: {severity: warning, layer: application}
+        annotations:
+          summary: "Only {{ $value | humanizePercentage }} of the tasks of the last 5 minutes are solved in time"
+          action: "Compare 'expired' with 'wrong'. Expired: the serving is too slow. Wrong: look at the model, the prompt or the tasks, and not at the GPU."

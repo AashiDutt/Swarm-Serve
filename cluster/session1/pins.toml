@@ -1,0 +1,73 @@
+# Everything that must not move between the first measurement and the last.
+#
+# ACCEPTANCE CRITERION 2. Nothing here is guessed, and nothing here is filled
+# in on the laptop. A value of "" or 0 means UNPINNED, and
+# `app.harness.pins.require()` refuses to run an experiment until it is set.
+# That is the point: a blank is visible, while a plausible placeholder is not.
+# A run whose pins are incomplete is not a run whose results can be compared
+# with another.
+#
+# Fill this in during P1, on the box, from what the engine and the hub
+# actually report - not from this file's own comments.
+
+[meta]
+# Bumped by hand when any pin below changes. Two artefacts with the same
+# pins_version and different numbers are comparable; with different
+# pins_version they are not, whatever else they share.
+pins_version = 1
+pinned_at = "2026-12-28T06:33:31+00:00"
+pinned_on = "lambda 1x NVIDIA RTX A6000"
+
+[engine]
+# vLLM. The version string is not enough on its own: two builds of one version
+# differ, so the image digest is the pin that matters.
+name = "vllm"
+version = "0.36.0"
+image = "none (pip install in a virtual environment)"
+image_digest = "pip-freeze-sha256:e2b60fbcf70529c0206083e0c6b14dcf63881b3973b214ead253e8ae9477d93f"
+# Recorded because it changes kernel selection and therefore timing.
+cuda_version = "13.0"
+driver_version = "580.105.08"
+
+[model]
+# The pilot's winner, frozen after the pilot split. One of the three in §4.
+repo = "Qwen/Qwen3-4B-Instruct-2507"
+revision = "cdbee75f17c01a7cc42f958dc650907174af0554"
+precision = "bfloat16"
+max_model_len = 8192
+# Measured, never taken from the table in §4 of the plan. §5 derives capacity
+# from the engine's reported KV pool, and this is the per-token figure that
+# must agree with it.
+kv_bytes_per_token = 147456
+
+[tokenizer]
+# Read by control/gateway/tokens.py so admission gates run on real token
+# counts instead of len//4. An unpinned tokenizer would change every gate
+# silently, so tokens.py refuses a repo with no revision.
+repo = "Qwen/Qwen3-4B-Instruct-2507"
+revision = "cdbee75f17c01a7cc42f958dc650907174af0554"
+
+[chat_template]
+# The template decides how many tokens a turn costs and whether tool calls
+# parse at all. Its hash is pinned because a template that changes under the
+# run invalidates every prompt-token measurement taken before it.
+source = "model"
+sha256 = "64f85b198065d0fba2a81f37e10ed68161ce2c19a754c7100e67e0ca2ee9c326"
+tool_call_parser = "hermes"
+
+[sampling]
+# Mirrors app/harness/providers.toml. Pinned in both places on purpose: the
+# provider table is what is sent, and this is what a result is labelled with.
+# app.harness.pins.require() checks they agree, because a silent divergence
+# would mislabel every artefact.
+temperature = 0.2
+top_p = 0.9
+seed = 0
+
+[hardware]
+gpus = 1
+gpu_name = "NVIDIA RTX A6000"
+gpu_memory_mib = 46068
+cluster_rate_usd_per_hour = 1.09
+# One GPU, so one cluster-hour is one GPU-hour.
+gpu_hours_per_cluster_hour = 1

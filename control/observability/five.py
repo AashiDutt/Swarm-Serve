@@ -1,4 +1,4 @@
-"""The five dashboards of the experiment, as Grafana JSON.
+"""The six dashboards of the experiment, as Grafana JSON.
 
     python -m control.observability.five        # writes cluster/monitoring/dashboards/
 
@@ -50,8 +50,13 @@ DASHBOARDS: dict[str, tuple[str, list]] = {
                                           "{{code}} {{reason}}"),
                                          (_rate("orch_guard_rejected_total", "reason"),
                                           "guardrail {{reason}}")]),
-        ("Requests waiting in the gateway", "short",
-         [("sum(orch_gateway_queue_depth)", "waiting")]),
+        ("Our queue, for each worker", "short",
+         [("orch_gateway_queue_depth", "{{pod}}")]),
+        ("Why requests wait in our queue", "s",
+         [(_rate("orch_gateway_queue_wait_reason_seconds_total", "reason"), "{{reason}}")]),
+        ("Seats: in use, and open now (slow start)", "short",
+         [("orch_gateway_queue_seats_held", "in use {{pod}}"),
+          ("orch_gateway_queue_seats", "open {{pod}}")]),
         ("Mean wait in the queue", "s",
          [(f"{_rate('orch_gateway_queue_wait_seconds_total')} / "
            f"{_rate('orch_gateway_queue_admitted_total')}", "wait")]),
@@ -98,6 +103,9 @@ DASHBOARDS: dict[str, tuple[str, list]] = {
         ("Sequences in the engine", "short",
          [("vllm:num_requests_running", "running {{instance}}"),
           ("vllm:num_requests_waiting", "waiting {{instance}}")]),
+        ("Live TTFT p95 at the gateway, and its target", "s",
+         [("orch_live_ttft_p95_seconds", "p95, last minute"),
+          ("orch_ttft_target_seconds", "target")]),
         ("Mean gap between tokens", "s",
          [(_mean("vllm:inter_token_latency_seconds"), "{{instance}}")]),
         ("Where engine time goes", "s",
@@ -117,6 +125,29 @@ DASHBOARDS: dict[str, tuple[str, list]] = {
          [('sum(swarm_tool_calls_total{valid="true"}) / sum(swarm_tool_calls_total)', "valid")]),
         ("Tokens per solved task", "short",
          [('sum(swarm_tokens_total) / sum(swarm_tasks_total{outcome="solved_in_slo"})', "tokens")]),
+    ]),
+    "success": ("6. Success and failures", [
+        ("Alerts that fire now", "short",
+         [('sum by (alertname) (ALERTS{alertstate="firing"})', "{{alertname}}")]),
+        ("Requests by how they end", "reqps",
+         [(_rate("orch_completed_total"), "200 answered"),
+          (_rate("orch_shed_total", "code"), "{{code}} refused"),
+          (_rate("orch_guard_rejected_total"), "400 guardrail"),
+          (_rate("orch_cancelled_total"), "499 client left")]),
+        ("Failures that are not a refusal", "reqps",
+         [('sum by (reason) (rate(orch_shed_total{reason=~"no_eligible_pod|slice_oom|engine_rejected|no_signal"}[30s]))',
+           "{{reason}}")]),
+        ("Refused to protect the system", "reqps",
+         [('sum by (reason) (rate(orch_shed_total{reason!~"no_eligible_pod|slice_oom|engine_rejected|no_signal"}[30s]))',
+           "{{reason}}")]),
+        ("Workers that answer", "short", [('up{job="vllm"}', "{{instance}}")]),
+        ("Answered after the time limit", "reqps",
+         [(_rate("orch_deadline_violations_total"), "late")]),
+        ("Tasks: solved, wrong, too late", "short",
+         [("sum by (outcome) (swarm_tasks_total)", "{{outcome}}")]),
+        ("Share of tasks solved, last 5 minutes", "percentunit",
+         [('sum(increase(swarm_tasks_total{outcome="solved_in_slo"}[5m])) / sum(increase(swarm_tasks_total[5m]))',
+           "solved")]),
     ]),
 }
 

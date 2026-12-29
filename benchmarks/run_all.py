@@ -249,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
     todo = STAGES if args.stage == "all" else (args.stage,)
     engines = Engines(out / "logs", stub=args.stub)
     try:
+        if config.get("frozen") and not calibration(out):
+            (out / "calibration.json").write_text(json.dumps(config["frozen"], indent=2) + "\n")
         if "trial" in todo and not calibration(out):
             print("== trial", flush=True)
             trial(config, engines, out)

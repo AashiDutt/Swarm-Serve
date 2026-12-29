@@ -125,7 +125,7 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "Requests waiting in the gateway",
+      "title": "Our queue, for each worker",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -159,8 +159,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(orch_gateway_queue_depth)",
-          "legendFormat": "waiting",
+          "expr": "orch_gateway_queue_depth",
+          "legendFormat": "{{pod}}",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -171,7 +171,7 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Mean wait in the queue",
+      "title": "Why requests wait in our queue",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -179,6 +179,107 @@
       "gridPos": {
         "x": 12,
         "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (reason) (rate(orch_gateway_queue_wait_reason_seconds_total[30s]))",
+          "legendFormat": "{{reason}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Seats: in use, and open now (slow start)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "orch_gateway_queue_seats_held",
+          "legendFormat": "in use {{pod}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "orch_gateway_queue_seats",
+          "legendFormat": "open {{pod}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Mean wait in the queue",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
         "w": 12,
         "h": 8
       },
@@ -215,7 +316,7 @@
       ]
     },
     {
-      "id": 5,
+      "id": 7,
       "type": "timeseries",
       "title": "Expired, late and cancelled",
       "datasource": {
@@ -224,7 +325,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 24,
         "w": 12,
         "h": 8
       },
@@ -279,7 +380,7 @@
       ]
     },
     {
-      "id": 6,
+      "id": 8,
       "type": "timeseries",
       "title": "Output tokens: asked, held, used",
       "datasource": {
@@ -288,7 +389,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 16,
+        "y": 24,
         "w": 12,
         "h": 8
       },
@@ -325,7 +426,7 @@
       ]
     },
     {
-      "id": 7,
+      "id": 9,
       "type": "timeseries",
       "title": "Background work refused to protect the latency target",
       "datasource": {
@@ -334,7 +435,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -371,7 +472,7 @@
       ]
     },
     {
-      "id": 8,
+      "id": 10,
       "type": "timeseries",
       "title": "Requests that outgrew their reservation",
       "datasource": {
@@ -380,7 +481,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 24,
+        "y": 32,
         "w": 12,
         "h": 8
       },

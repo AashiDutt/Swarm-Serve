@@ -139,6 +139,8 @@ class Request:
     # Workers that are much slower than the others now. Place uses one only
     # when no other worker can take the request.
     avoid: set[str] = field(default_factory=set, repr=False, compare=False)
+    #: Seconds in our queue, by what the request waited for.
+    waited_on: dict[str, float] = field(default_factory=dict, repr=False, compare=False)
     # Requests of ours already queued or seated per worker, right now. The
     # engine's own counts can be a second old.
     backlog: dict[str, int] | None = field(default=None, repr=False, compare=False)
@@ -347,7 +349,7 @@ class Shed:
             error=self.error,
             reason=self.reason,
             headers=headers,
-            body={"error": {"type": self.error, "message": self.message}},
+            body={"error": {"type": self.error, "code": self.reason, "message": self.message}},
         )
 
 @dataclass

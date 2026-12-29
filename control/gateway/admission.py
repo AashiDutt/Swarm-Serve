@@ -135,6 +135,9 @@ class Gateway:
             int(os.environ.get("ORCH_SEATS", DEFAULT_SEATS)) if seats is None else seats,
             self.discipline,
         )
+        #: Slow start of a worker that came back. A switch, so a run can show
+        #: what it buys.
+        self.slow_start = str(os.environ.get("ORCH_SLOW_START", "on")).strip().lower() != "off"
         self.routing = routing_mode()
         #: See reserve.py. One switch per technique, so a run can turn off
         #: exactly one of them.
@@ -173,6 +176,8 @@ class Gateway:
         METRICS.observe_queues(self.queues)
         METRICS.prefix_index = self.prefixes.snapshot()
         METRICS.slo_gate_closed = self.slo.refuses(time.time())
+        METRICS.live_ttft_p95_s = self.slo.p95(time.time())
+        METRICS.ttft_target_s = self.slo.target_s
 
     def arm(self) -> dict:
         """Every switch this gateway runs with, for the join log."""
@@ -279,6 +284,9 @@ class Gateway:
                     reason = "ttft_slo"
                 elif req.avoid:
                     reason = "p99_spread"
+            # A worker in its slow start with no free seat. Only Place reads
+            # this, and it still uses the worker if there is no other.
+            req.avoid = {*req.avoid, *(q.worker_id for q in self.queues.items() if q.busy_ramp)}
             if reason is None and estimate is not None and estimate > req.timeout_s:
                 reason = "deadline_unmeetable"
             if reason:
@@ -323,6 +331,7 @@ class Gateway:
         grant = Grant()
         expected = int((req.matched or {}).get(result.decode.id, 0))
         if admitting:
+            short = ["kv"]
 
             def try_take() -> Grant | None:
                 nonlocal grant
@@ -333,6 +342,7 @@ class Gateway:
                     # towards waiting.
                     req.prompt_tokens + int(req.reserved_output or 0),
                     max(0, req.prompt_tokens - expected),
+                    short,
                 )
                 if got is not None:
                     grant = got
@@ -345,6 +355,8 @@ class Gateway:
                 service_s=min(service or 0.0, req.timeout_s / 2),
                 try_take=try_take,
                 cancelled=req.cancel.cancelled,
+                short_of=lambda: short[0],
+                waited=req.waited_on,
             )
             if expired == "cancelled":
                 return self._cancelled(req, "queue", t0)
@@ -379,6 +391,8 @@ class Gateway:
             if req.cancel.cancelled():
                 return self._cancelled(req, "engine", t0, result)
             self._drop_queue(req.id)
+            if admitting:
+                queue.note(ok=False)
             METRICS.inc_shed("no_eligible_pod", 503)
             self._log(req, "no_eligible_pod", 503, now, 1)
             METRICS.observe_duration("gateway", time.perf_counter() - t0)
@@ -406,6 +420,8 @@ class Gateway:
                                 "code": "engine_rejected", "message": message}},
             )
         self.drain.note(time.time())
+        if admitting:
+            queue.note(ok=True, slow=0 < self.slo.target_s < (req.engine_ttft_s or 0.0))
         self._remember(result, req, expected)
         if req.evict_after and hop:
             bus = getattr(result.prefill, "bus", None) or getattr(result.decode, "bus", None)
@@ -523,6 +539,8 @@ class Gateway:
                 r.pod_id, started=r.started_at, counter=r.ttft_count, healthy=r.healthy
             ):
                 METRICS.worker_restarts_total += 1
+                if self.slow_start:
+                    self.queues.for_worker(r.pod_id).slow_start()
 
     def _cancelled(self, req: Request, stage: str, t0: float, handoff=None) -> Response:
         """The caller left. 499 is nginx's code for it; nobody receives it, but

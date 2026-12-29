@@ -1,0 +1,34 @@
+# Session A, the part that uses the task list of the 15 runs (A2 and A4):
+#
+#   python benchmarks/run_all.py --config experiments/followup.yaml --output results/followup-runs
+#
+# The same tasks, seed, load and TTFT target as capstone.yaml, so there is no
+# trial. New run numbers and a new folder: the 15 runs stay as they are.
+
+name: followup
+proofs: false
+budget: {usd_per_hour: 1.09, last_run_starts_h: 3.0, ceiling_usd: 4}
+
+# From results/capstone/calibration.json.
+frozen: {prefill_tokens_per_s: 9692, swarms: 9, overloaded: true, ttft_target_s: 1.793, low_p95_s: 0.897}
+
+reference:
+  engine: {profile: normal, workers: 2, prefix_caching: true}
+  gateway: {controls: "on", routing: kv, reserve: adaptive, queue: priority}
+  agents: {swarms: 9, background: 1, adaptive: false, team: 5, task_every_s: 20, arrivals_s: 300, slo_s: 120, seed: 7}
+
+ttft_target: {factor: 2.0, floor_s: 0.5}
+
+runs:
+  # A2: 45 agents and the whole KV pool. What is the next limit?
+  - {id: 21, name: full-pool-no-controls, proves: the next limit after KV,
+     change: {gateway: {controls: "off", routing: round_robin}}}
+  - {id: 22, name: full-pool-controls, proves: the next limit after KV, change: {}}
+  - {id: 23, name: full-pool-one-engine, proves: one worker or two, change: {engine: {workers: 1}}}
+  # A4: compare with run 15 (one agent, no controls) and run 14 (two agents, controls).
+  - {id: 24, name: single-agents-controls-a, proves: one agent and the gateway rules,
+     change: {engine: {profile: constrained}, agents: {team: 1}}}
+  - {id: 25, name: single-agents-controls-b, proves: one agent and the gateway rules,
+     change: {engine: {profile: constrained}, agents: {team: 1}}}
+
+groups: {}

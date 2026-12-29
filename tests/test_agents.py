@@ -246,6 +246,22 @@ def test_the_committed_dashboards_are_current(tmp_path):
         assert path.read_text() == (five.DEST / path.name).read_text(), path.name
 
 
+def test_prometheus_loads_the_four_alerts():
+    import yaml
+
+    where = ROOT / "cluster/monitoring"
+    assert yaml.safe_load((where / "prometheus.yml").read_text())["rule_files"] == ["alerts.yml"]
+    assert "./alerts.yml:/etc/prometheus/alerts.yml:ro" in (where / "docker-compose.yml").read_text()
+    rules = yaml.safe_load((where / "alerts.yml").read_text())["groups"][0]["rules"]
+    assert [r["alert"] for r in rules] == [
+        "LiveTTFTOverTarget", "KVFullAndPreempting", "WorkerDownOrStale", "SolvedTasksFall"]
+    source = (ROOT / "control/gateway/metrics.py").read_text() + (ROOT / "app/workload.py").read_text()
+    for rule in rules:
+        assert rule["annotations"]["action"]
+        for name in re.findall(r"\b(?:orch|swarm)_\w+", rule["expr"]):
+            assert name in source, name
+
+
 def test_tool_schemas_match_the_tools():
     for tool in TOOLS:
         assert callable(getattr(Tools, tool["function"]["name"]))

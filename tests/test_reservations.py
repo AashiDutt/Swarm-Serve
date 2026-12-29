@@ -298,6 +298,28 @@ def test_a_second_turn_goes_back_to_the_worker_that_has_the_prefix(start):
     assert engines[home].prefix_hits > 3 * 2_000
 
 
+@pytest.mark.parametrize("switch, seats", [("on", 4), ("off", 32)])
+def test_a_worker_that_came_back_starts_slowly(start, monkeypatch, switch, seats):
+    monkeypatch.setenv("ORCH_SLOW_START", switch)
+    url, gateway, engines = start(workers=2, seats=32)
+    assert httpx.post(url, json=_body()).status_code == 200
+    queue = gateway.queues.for_worker("w0")
+    gateway.prefixes.observe_process("w0", started=1.0, counter=5000)     # an older process
+    assert httpx.post(url, json=_body()).status_code == 200
+    assert queue.limit == seats and gateway.queues.for_worker("w1").limit == 32
+    if switch == "off":
+        return
+    # Its few seats are taken: new work goes to the other worker.
+    for i in range(4):
+        assert queue.acquire(request_id=str(i), tenant="t", timeout_s=1) is None
+    seen = METRICS.dispatch_total.copy()
+    for i in range(6):
+        assert httpx.post(url, json=_body(f"{i} new text")).status_code == 200
+    new = {pod: n - seen.get((pod, r), 0) for (pod, r), n in METRICS.dispatch_total.items()}
+    assert new.get("w0", 0) == 0 and new["w1"] == 6
+    assert 'orch_gateway_queue_seats{pod="w0"} 4' in httpx.get(url.split("/v1")[0] + "/metrics").text
+
+
 # ---------------------------------------------------------------- streaming
 
 def test_a_streamed_tool_call_arrives_whole(start):

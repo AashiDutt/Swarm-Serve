@@ -24,7 +24,7 @@
             deadline, priority, aging, KV reserve                     [now]
           Tenant limit, KV over 90%, stale metrics                    [local]
           Slow worker: live work avoids it, background is refused     [local]
-          Slow start for a returned worker                            [new]
+          Slow start for a returned worker                            [local]
              |                      |                      |
           Queue A                Queue B            503 / 529 only
              |                      |                      v
@@ -39,10 +39,10 @@
 
  NOT IN THE REQUEST PATH
  HAMi     Scheduler + device plugin on k3s. Limits the GPU memory     [new]
-          and compute of Worker A and Worker B.
+          and compute of Worker A and Worker B. Scripts ready, never run.
  METRICS  Workers -> gateway: used by Admit and Place                 [now]
           All layers -> Prometheus -> Grafana, notebook               [now]
-          Prometheus -> four alerts                                   [new]
+          Prometheus -> four alerts                                   [local]
 ```
 
 | Scheduler | It decides | Status |
@@ -50,7 +50,7 @@
 | Agent scheduler | How many agents work on a task | Now |
 | Gateway request scheduler | Which request goes next, after Place chose the worker | Now |
 | vLLM scheduler | Which sequences run in the next GPU step | Now |
-| HAMi | How much GPU memory and compute each worker can use | New |
+| HAMi | How much GPU memory and compute each worker can use | Scripts ready, never run |
 
 HAMi works when a worker starts and while it runs. It does not see single requests. With one GPU it has no choice of GPU, so the test is about its limits.
 
@@ -68,7 +68,7 @@ HAMi works when a worker starts and while it runs. It does not see single reques
 | C8 | **HAMi on k3s:** new settings for our two workers. The old class files use other models, 16,384 MiB for each worker (we need about 19,600) and a missing `setup/` path. |
 | C9 | Repair or remove `make smoke` |
 
-Test all changes with the stub engines first.
+All of them are done. Section Progress names the files.
 
 ## 3. GPU experiments
 
@@ -85,7 +85,7 @@ Test all changes with the stub engines first.
 | A7 | Restart a worker, with and without slow start | p95 and p99 TTFT, errors | 15 min |
 | - | Copy the results to the Mac | All files are there | 15 min |
 
-Run A1 with `python -m benchmarks.rules --output results/rules`. It needs the engine ports free. It passed on stub engines, and it has not run on the GPU.
+`bash cluster/scripts/box.sh a` runs A1 to A7 and then V2. It goes on where it stopped. `RUNBOOK.md` has every step.
 
 **Session B: HAMi, after A in the same rental**
 
@@ -198,10 +198,13 @@ S7 and S8 use another task order and sampling seed (8, not 7). The same seed wou
 | Part | Status |
 |---|---|
 | 1 | Done. The memory values are those of the rented card. |
-| 2 | Overflow done (C5). It records the decision and sends nothing when only `OVERFLOW_MODEL` is set. Tested on stub engines. The GPU test is part of A1. |
-| 3 | Guardrail counter (first half of C2) and rules script (first half of C7) done, and tested on stub engines. The GPU test is A1. |
-| 4 | Slow worker rule and three comparison policies done, and tested on stub engines. The GPU test is part of A1. The comparison is P1. |
-| 5 to 8 | Not started |
+| 2 | Overflow done (C5). It records the decision and sends nothing when only `OVERFLOW_MODEL` is set. The GPU test is part of A1. |
+| 3 | Guardrail counter and rules script done. The GPU test is A1. |
+| 4 | Slow worker rule and three comparison policies done. The GPU test is part of A1. The comparison is P1. |
+| 5 | Done: wait reasons (C2), slow start (C6), notebook for all 15 runs (C1, `notebook/part5_queue.ipynb`). The GPU tests are A5 and A7. |
+| 6 | Restart and warm-up script done. The GPU test is A5. |
+| 7 | `make smoke` done (C9, `benchmarks/smoke.py`). |
+| 8 | Done: six dashboards (C3), four alerts (C4, checked with `promtool`), Locust file (C7), HAMi scripts (C8, `cluster/hami/install.sh`, `benchmarks/hami.py`). |
 | V2 | Built, and tested on stub engines only. The eight GPU runs are open. |
 
 Found in Part 3:
@@ -211,3 +214,13 @@ Found in Part 3:
 - Fixed: a frozen worker made every call and `/metrics` wait for the full timeout. Now one call waits.
 - Fixed in Part 4: `p99_spread` refused all calls while one worker was still fast. Now live calls go to the other worker, and only background calls are refused.
 - `no_headroom` cannot occur when the gateway controls are on, because the request then waits for KV in our queue. `kv_free` comes from Place, when every worker is full and nothing runs that could free memory. No run or test has met it.
+
+Found in Parts 5 to 8:
+
+- Fixed: the notebook said that requests in our queue waited for KV. They could also wait for the shared prefill budget, and the 15 runs did not record which. The gateway now counts the wait by reason.
+- Fixed: a refusal from Place reached the client without its reason code.
+- In the 15 runs, 141 answers started and then met their 60-second limit. The gateway log calls this `no_eligible_pod`, which is a poor name.
+- `KVFullAndPreempting` is true in the overloaded runs without controls (30% to 95% of the scrapes) and in no run with controls.
+- The slow start can make the wait longer, because the other worker carries more load in that time. A7 decides if it stays on.
+
+Not tested before the GPU: Locust itself (only its file, with a stand-in), k3s, HAMi, the vLLM image, and the tool-call and step-limit checks of the smoke test.

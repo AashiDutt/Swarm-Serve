@@ -244,6 +244,11 @@ class Metrics:
         # Our queues, one row per worker: (depth, held, admitted, expired,
         # wait_seconds). Read from the gateway's QueueSet at scrape time.
         self.queues: dict[str, tuple[int, int, int, int, float]] = {}
+        # Per worker: (seats open now, seconds waited by reason).
+        self.queue_limits: dict[str, tuple[int, dict[str, float]]] = {}
+        # The rolling p95 that the SLO gate acts on. None: too few answers.
+        self.live_ttft_p95_s: float | None = None
+        self.ttft_target_s = 0.0
 
     def inc_requests(self) -> None:
         self.requests_total += 1
@@ -351,6 +356,13 @@ class Metrics:
             " because live users miss their TTFT target",
             "# TYPE orch_slo_gate_closed gauge",
             f"orch_slo_gate_closed {int(self.slo_gate_closed)}",
+            "# HELP orch_live_ttft_p95_seconds p95 over the last minute, live"
+            " users only. NaN with fewer than 30 answers",
+            "# TYPE orch_live_ttft_p95_seconds gauge",
+            f"orch_live_ttft_p95_seconds "
+            f"{'NaN' if self.live_ttft_p95_s is None else self.live_ttft_p95_s}",
+            "# TYPE orch_ttft_target_seconds gauge",
+            f"orch_ttft_target_seconds {self.ttft_target_s}",
             "# HELP orch_output_tokens_total Output tokens callers allowed"
             " (asked), the gateway reserved (held) and the engine wrote (used)",
             "# TYPE orch_output_tokens_total counter",
@@ -445,6 +457,10 @@ class Metrics:
                 queue.wait_seconds_total,
             )
         self.queues = rows
+        self.queue_limits = {
+            q.worker_id: (q.limit, dict(q.waited_on))
+            for q in getattr(queue_set, "items", lambda: [])()
+        }
 
     def refresh_from_router(self, router: object) -> None:
         prefill = getattr(router, "prefill", ())
@@ -636,6 +652,21 @@ class Metrics:
             lines.append(
                 f'orch_gateway_queue_wait_seconds_total{{pod="{pod}"}} {waited}'
             )
+        lines += [
+            "# HELP orch_gateway_queue_seats Seats open now. Fewer than the"
+            " maximum during the slow start of a worker that came back",
+            "# TYPE orch_gateway_queue_seats gauge",
+            "# HELP orch_gateway_queue_wait_reason_seconds_total Time in our"
+            " queue by what was missing: seat, ramp, kv, prefill budget, or"
+            " behind another request",
+            "# TYPE orch_gateway_queue_wait_reason_seconds_total counter",
+        ]
+        for pod, (limit, waited_on) in sorted(self.queue_limits.items()):
+            lines.append(f'orch_gateway_queue_seats{{pod="{pod}"}} {limit}')
+            lines += [
+                f'orch_gateway_queue_wait_reason_seconds_total{{pod="{pod}",reason="{reason}"}}'
+                f" {seconds:.6f}" for reason, seconds in waited_on.items()
+            ]
         lines += lease_lines()
         lines += self._control_lines()
         return "\n".join(lines) + "\n"

@@ -126,8 +126,9 @@ class Ledger:
         # wait forever for a budget that cannot hold it.
         self.gpu_budget = int(max(rate * GPU_PREFILL_WINDOW_S, max_model_len))
 
-    def take(self, worker_id: str, kv_tokens: int, prefill_tokens: int) -> Grant | None:
-        """Both leases, or neither. None means wait."""
+    def take(self, worker_id: str, kv_tokens: int, prefill_tokens: int,
+             short: list[str] | None = None) -> Grant | None:
+        """Both leases, or neither. None means wait, and `short` says for what."""
         store = get_store()
         now = time.time()
         sample = store.get_replica(worker_id)
@@ -135,6 +136,8 @@ class Ledger:
         grant = Grant()
         gpu = store.reserve(GPU, prefill_tokens, self.gpu_budget, 30.0, now)
         if gpu is None:
+            if short is not None:
+                short[:] = ["prefill"]
             return None
         grant.gpu_id = gpu.id
         if capacity:
@@ -147,6 +150,8 @@ class Ledger:
                 budget = max(int(capacity * KV_PRESSURE), kv_tokens if not held else 0)
                 kv = store.reserve(worker_id, kv_tokens, budget, 30.0, now)
             if kv is None:
+                if short is not None:
+                    short[:] = ["kv"]
                 grant.release()
                 return None
             grant.kv_id = kv.id

@@ -44,15 +44,16 @@ flag being accepted. On the laptop the answer is `unknown`, because
 ## Inherited class 6 files that this topology does not use
 
 The class 6 lab was k3s with HAMi GPU slicing, Mooncake and KEDA. This
-project locks **one machine, one replica per physical GPU, no HAMi**. These
+project runs the engines without k3s, except in one experiment: `hami/install.sh`
+and `benchmarks/hami.py` test HAMi limits for our two workers (session B). These
 files are kept because the inherited tests pin them and because the Mooncake
 manifest is the starting point for the P/D stretch, but they are **not part
 of any experiment in §10**:
 
 | path | status |
 |---|---|
-| `k8s-config/hami/*.yaml` | unused. No HAMi: the topology is locked |
-| `scripts/lambda_k3s_hami.sh` | unused. Installs k3s and HAMi |
+| `k8s-config/hami/*.yaml` | unused. Other models and limits. `benchmarks/hami.py --print H3` shows ours |
+| `scripts/lambda_k3s_hami.sh` | unused. `hami/install.sh` replaces it |
 | `scripts/lambda_sliced.sh`, `scripts/lambda_apply_slices.sh` | unused. GPU slicing |
 | `scripts/smoke_sliced.sh` | **retired** by §12 of the plan |
 | `k8s-config/mooncake/mooncake.yaml` | stretch only. A real KV connector is the one major stretch, cut at the first sign that mandatory work or E8 is at risk |

@@ -27,6 +27,15 @@ WORDS = ("time year people way day man thing woman life child world school state
          "right study book eye job word business issue side kind head house service friend").split()
 
 
+COUNT_TASK = "Count from 1 to 5000 in words. Write every number."
+#: Measured in the first GPU session, with both workers busy.
+PREFILL_TOKENS_PER_S = 9692
+
+
+def calibrated(stub: bool) -> dict[str, str]:
+    return {} if stub else {"ORCH_PREFILL_TOKENS_PER_S": str(PREFILL_TOKENS_PER_S)}
+
+
 def prose(words: int) -> str:
     """Text no engine has seen. About one token per word."""
     rng = random.Random(uuid.uuid4().hex)

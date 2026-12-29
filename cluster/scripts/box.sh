@@ -2,7 +2,10 @@
 # Everything that runs on the GPU box, after lambda_setup.sh.
 #
 #   box.sh pin             measure the KV pool, fill pins.toml and profiles.toml
-#   box.sh run [OPTIONS]   the whole experiment. Run it again to go on after a stop
+#   box.sh run [OPTIONS]   the 15 runs. Run it again to go on after a stop
+#   box.sh a               session A: smoke, rules, follow-up runs, V2. Goes on after a stop
+#   box.sh b               session B: HAMi, after cluster/hami/install.sh
+#   box.sh pack            the alerts that fired, and one archive of the new results
 #   box.sh serve [PROFILE] engines and gateway for the UI, until Ctrl-C
 #   box.sh stop            stop the workers that `pin` left, if it was interrupted
 set -euo pipefail
@@ -61,12 +64,30 @@ case "${1:-}" in
     python cluster/scripts/calibrate_pins.py --engine "$E0" --engine "$E1" --seats 32 --write
     python cluster/scripts/fill_pins.py --model "$MODEL" --max-model-len $MAX_LEN
     stop_engines
-    echo "Done. Next: bash cluster/scripts/box.sh run" ;;
+    python cluster/scripts/same_pool.py
+    echo "Done. Next: bash cluster/scripts/box.sh a" ;;
   run)
     shift
     exec python benchmarks/run_all.py --output results/capstone "$@" ;;
+  a)
+    python -m benchmarks.smoke || die "the smoke test failed. Read results/smoke/ before you pay for more"
+    # A part that fails must not cost the others. Its message stays on the screen.
+    [[ -f results/rules/rules.json ]] || python -m benchmarks.rules --output results/rules || echo "!! rules: see above"
+    python benchmarks/run_all.py --config experiments/followup.yaml --output results/followup-runs || echo "!! follow-up runs: see above"
+    python -m benchmarks.followup --output results/followup || echo "!! follow-up: see above"
+    python benchmarks/run_all.py --config experiments/v2.yaml --output results/v2 || echo "!! V2: see above"
+    bash "$0" pack ;;
+  b)
+    python -m benchmarks.hami --output results/hami || echo "!! HAMi: see above"
+    bash "$0" pack ;;
+  pack)
+    python -m benchmarks.alerts_seen --output results/alerts.json || true
+    cp cluster/pins.toml cluster/profiles.toml results/
+    cd results
+    tar -czf session2.tar.gz $(ls -d smoke rules followup-runs followup v2 hami alerts.json pins.toml profiles.toml 2>/dev/null)
+    echo "Copy this file to the laptop: results/session2.tar.gz ($(du -h session2.tar.gz | cut -f1))" ;;
   serve)
     exec python -m benchmarks.serve --profile "${2:-normal}" ;;
   stop) stop_engines ;;
-  *) sed -n '2,8p' "$0"; exit 2 ;;
+  *) sed -n '2,11p' "$0"; exit 2 ;;
 esac

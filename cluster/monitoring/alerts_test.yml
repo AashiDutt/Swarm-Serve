@@ -1,0 +1,46 @@
+# promtool test rules. Each alert must fire on its fault and stay quiet without it.
+rule_files: [alerts.yml]
+evaluation_interval: 5s
+tests:
+  - name: a healthy system
+    interval: 5s
+    input_series:
+      - {series: 'orch_live_ttft_p95_seconds{instance="gateway"}', values: "1.2x120"}
+      - {series: 'orch_ttft_target_seconds{instance="gateway"}', values: "1.793x120"}
+      - {series: 'vllm:kv_cache_usage_perc{instance="engine-0",job="vllm"}', values: "0.95x120"}
+      - {series: 'vllm:num_preemptions_total{instance="engine-0",job="vllm"}', values: "3x120"}
+      - {series: 'vllm:num_requests_running{instance="engine-0",job="vllm"}', values: "4x120"}
+      - {series: 'up{instance="engine-0",job="vllm"}', values: "1x120"}
+      - {series: 'swarm_tasks_total{outcome="solved_in_slo"}', values: "0+1x120"}
+      - {series: 'swarm_tasks_total{outcome="wrong"}', values: "0+1x120"}
+    alert_rule_test:
+      - {eval_time: 9m, alertname: LiveTTFTOverTarget, exp_alerts: []}
+      - {eval_time: 9m, alertname: KVFullAndPreempting, exp_alerts: []}
+      - {eval_time: 9m, alertname: WorkerDownOrStale, exp_alerts: []}
+      - {eval_time: 9m, alertname: SolvedTasksFall, exp_alerts: []}
+  - name: too few answers, no target, too few tasks
+    interval: 5s
+    input_series:
+      - {series: 'orch_live_ttft_p95_seconds{instance="gateway"}', values: "_x60 9x60"}
+      - {series: 'orch_ttft_target_seconds{instance="gateway"}', values: "1.793x60 0x60"}
+      - {series: 'swarm_tasks_total{outcome="solved_in_slo"}', values: "0x120"}
+      - {series: 'swarm_tasks_total{outcome="wrong"}', values: "0x60 0+0.05x60"}
+    alert_rule_test:
+      - {eval_time: 4m, alertname: LiveTTFTOverTarget, exp_alerts: []}
+      - {eval_time: 9m, alertname: LiveTTFTOverTarget, exp_alerts: []}
+      - {eval_time: 9m, alertname: SolvedTasksFall, exp_alerts: []}
+  - name: every fault
+    interval: 5s
+    input_series:
+      - {series: 'orch_live_ttft_p95_seconds{instance="gateway"}', values: "4x120"}
+      - {series: 'orch_ttft_target_seconds{instance="gateway"}', values: "1.793x120"}
+      - {series: 'vllm:kv_cache_usage_perc{instance="engine-0",job="vllm"}', values: "0.99x120"}
+      - {series: 'vllm:num_preemptions_total{instance="engine-0",job="vllm"}', values: "0+1x120"}
+      - {series: 'up{instance="engine-0",job="vllm"}', values: "1x120"}
+      - {series: 'up{instance="engine-1",job="vllm"}', values: "1x60 0x60"}
+      - {series: 'swarm_tasks_total{outcome="solved_in_slo"}', values: "0+1x120"}
+      - {series: 'swarm_tasks_total{outcome="expired"}', values: "0+3x120"}
+    promql_expr_test:
+      - {expr: 'count(ALERTS{alertstate="firing"})', eval_time: 9m, exp_samples: [{labels: "{}", value: 4}]}
+      - {expr: 'count(ALERTS{alertname="WorkerDownOrStale",instance="engine-1"})', eval_time: 9m, exp_samples: [{labels: "{}", value: 1}]}
+      - {expr: 'count(ALERTS{alertstate="firing",alertname="WorkerDownOrStale"})', eval_time: 4m, exp_samples: []}

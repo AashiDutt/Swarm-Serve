@@ -32,7 +32,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from control.gateway.signals import (
@@ -49,6 +49,63 @@ POLL_S = 0.05
 #: a run can show what the policy buys.
 DISCIPLINES = ("priority", "fifo")
 
+#: Why a request waits here. `behind` is a wait for an older or more urgent
+#: request at the head, `ramp` a seat held back by the slow start.
+WAIT_REASONS = ("seat", "ramp", "kv", "prefill", "behind")
+
+#: Slow start: seats of a worker that came back, step by step, up to all.
+RAMP_SEATS = (4, 8, 16, 24)
+RAMP_STEP_S = 5.0
+RAMP_ANSWERS = 4
+#: Latency alone cannot hold a step longer than this. When both workers are
+#: slow, fewer seats on one of them only moves the load to the other.
+RAMP_HOLD_S = 20.0
+
+
+class Ramp:
+    """How many seats a worker may use after a restart.
+
+    A new process has an empty prefix cache, so its first prompts are all
+    computed. With every seat open at once they are computed together. A step
+    ends after RAMP_STEP_S and RAMP_ANSWERS good answers. An error goes back
+    one step, and a TTFT over the target repeats the step.
+    """
+
+    def __init__(self, seats: int) -> None:
+        self.steps = [n for n in RAMP_SEATS if n < seats] + [seats]
+        self.at = len(self.steps) - 1
+        self._began = self._first = 0.0
+        self._seen: list[bool] = []
+
+    @property
+    def active(self) -> bool:
+        return self.at < len(self.steps) - 1
+
+    @property
+    def limit(self) -> int:
+        return self.steps[self.at]
+
+    def _enter(self, step: int, now: float) -> None:
+        self.at, self._began, self._first, self._seen = step, now, now, []
+
+    def start(self, now: float) -> None:
+        self._enter(0, now)
+
+    def note(self, now: float, *, ok: bool, slow: bool = False) -> None:
+        if not self.active:
+            return
+        if not ok:
+            self._enter(max(0, self.at - 1), now)
+            return
+        self._seen.append(slow)
+        if now - self._began < RAMP_STEP_S or len(self._seen) < RAMP_ANSWERS:
+            return
+        # At most one slow answer in twenty, which is the p95 rule.
+        if sum(self._seen) * 20 > len(self._seen) and now - self._first < RAMP_HOLD_S:
+            self._began, self._seen = now, []
+            return
+        self._enter(self.at + 1, now)
+
 
 @dataclass
 class _Item:
@@ -56,6 +113,7 @@ class _Item:
     tenant: str
     deadline: float
     enqueued_at: float
+    waited: dict[str, float] = field(default_factory=dict)
 
 
 class WorkerQueue:
@@ -88,6 +146,29 @@ class WorkerQueue:
         self.admitted_total = 0
         self.expired_total = 0
         self.wait_seconds_total = 0.0
+        self.waited_on = dict.fromkeys(WAIT_REASONS, 0.0)
+        self.ramp = Ramp(self.seats)
+
+    @property
+    def limit(self) -> int:
+        """Seats that may be used now: fewer than `seats` in a slow start."""
+        return self.ramp.limit
+
+    @property
+    def busy_ramp(self) -> bool:
+        """In a slow start and out of seats, so a new request would wait."""
+        with self._cv:
+            return self.ramp.active and self._held + len(self._waiting) >= self.limit
+
+    def slow_start(self) -> None:
+        with self._cv:
+            self.ramp.start(time.time())
+
+    def note(self, *, ok: bool, slow: bool = False) -> None:
+        """One answer or one failure of this worker."""
+        with self._cv:
+            self.ramp.note(time.time(), ok=ok, slow=slow)
+            self._cv.notify_all()
 
     # ------------------------------------------------------------ ordering
 
@@ -134,12 +215,17 @@ class WorkerQueue:
         service_s: float = 0.0,
         try_take: Callable[[], Any | None] | None = None,
         cancelled: Callable[[], bool] = lambda: False,
+        short_of: Callable[[], str] = lambda: "kv",
+        waited: dict[str, float] | None = None,
     ) -> str | None:
         """Hold the caller until a seat is free, or its deadline passes.
 
         `try_take` reserves the memory the request needs. It runs only for the
         request at the head, so a small one cannot keep overtaking a large one
         that is waiting for room. None from it means "not yet".
+
+        `short_of` names what the last failed `try_take` was short of, and
+        `waited` is filled with the seconds spent on each of WAIT_REASONS.
 
         `service_s` is how long the work should take once it starts. A request
         that can no longer finish in time is refused here and not dispatched.
@@ -154,22 +240,31 @@ class WorkerQueue:
             tenant=tenant,
             deadline=start + max(0.0, float(timeout_s)),
             enqueued_at=start,
+            waited={} if waited is None else waited,
         )
+        seen, why = time.time(), None
         with self._cv:
             self._waiting[id(item)] = item
             try:
                 while True:
                     current = time.time()
+                    if why is not None:
+                        # The time since the last look, on what was missing then.
+                        item.waited[why] = item.waited.get(why, 0.0) + current - seen
+                        self.waited_on[why] += current - seen
+                    seen, why = current, None
                     if cancelled():
                         return "cancelled"
                     if item.deadline - current < service_s and current > start + POLL_S:
                         self.expired_total += 1
                         return "timeout_queue"
-                    if (
-                        self._held < self.seats
-                        and self._first_locked(current) is item
-                        and (try_take is None or try_take() is not None)
-                    ):
+                    if self._first_locked(current) is not item:
+                        why = "behind"
+                    elif self._held >= self.limit:
+                        why = "ramp" if self._held < self.seats else "seat"
+                    elif try_take is not None and try_take() is None:
+                        why = short_of()
+                    else:
                         self._held += 1
                         self.admitted_total += 1
                         self.wait_seconds_total += max(0.0, current - start)
