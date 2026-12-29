@@ -343,12 +343,15 @@ async def run(
 ) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     run_id = uuid.uuid4().hex[:8]
-    larger = tasks == "larger" and not split
+    larger = tasks == "larger"
     if larger:
         from app.tasks.larger import load_larger
 
-        jobs = fixed_list(load_larger(), seed=seed)
-        arrivals_s = float("inf")
+        # The trial (split "pilot") uses the same tasks in another order, and hands
+        # out no new one after `arrivals_s`. A run does every task.
+        jobs = fixed_list(load_larger(), seed=seed + 1000 if split else seed)
+        if not split:
+            arrivals_s = float("inf")
     else:
         jobs = schedule(experiment_tasks(split), swarms=swarms, background=background,
                         every_s=every_s, arrivals_s=arrivals_s, seed=seed)
@@ -414,8 +417,8 @@ async def run(
         "swarms": swarms, "background_swarms": background, "adaptive": adaptive,
         "team": team,
         "tasks": tasks, "mode": mode,
-        "task_every_s": every_s, "arrivals_s": None if larger else arrivals_s, "slo_s": slo_s, "seed": seed,
-        "split": split or "all but pilot", "sandbox": isolation(),
+        "task_every_s": every_s, "arrivals_s": None if arrivals_s == float("inf") else arrivals_s, "slo_s": slo_s, "seed": seed,
+        "split": split or ("all" if larger else "all but pilot"), "sandbox": isolation(),
     }
     (out / "workload.json").write_text(json.dumps(meta, indent=2) + "\n")
     return meta

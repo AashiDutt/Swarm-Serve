@@ -27,6 +27,7 @@ from typing import Any
 
 import httpx
 
+from app.retry import retry_wait
 from app.tasks.dataset import Task
 from app.tasks.sandbox import run_pytest
 
@@ -398,7 +399,7 @@ class Agent:
                     body = json.loads(await resp.aread() or b"{}")
                     error = body.get("error") or {}
                     call.reason = error.get("code") or error.get("type")
-                    wait = min(5.0, float(resp.headers.get("Retry-After") or 1.0))
+                    wait = retry_wait(resp.headers.get("Retry-After"))
                 else:
                     async for line in resp.aiter_lines():
                         if not line.startswith("data:") or line[5:].strip() == "[DONE]":

@@ -129,7 +129,11 @@ def calibration(out: Path) -> dict:
 
 
 def trial(config: dict, engines: Engines, out: Path) -> dict:
-    """Set the load and the latency target, on the pilot tasks, then freeze them.
+    """Set the load and the latency target, then freeze them.
+
+    The first task list has pilot tasks for this, which the runs never use. With
+    the larger tasks, the trial uses the same tasks as the runs in another order:
+    short pilot tasks gave V2 a target that was too strict.
 
     Overload is two things at once: the live p95 TTFT is at least twice its
     one-swarm value, and vLLM has requests waiting in half the scrapes.
@@ -138,7 +142,9 @@ def trial(config: dict, engines: Engines, out: Path) -> dict:
     plain = {"gateway": {"controls": "off", "routing": "round_robin"}, "agents": {"adaptive": False}}
     base = merged(config["reference"], plain)
     if not engines.stub:
-        base["agents"] |= {"arrivals_s": 90, "slo_s": 60}
+        base["agents"] |= {"arrivals_s": 90}
+        if base["agents"]["tasks"] == "first":
+            base["agents"]["slo_s"] = 60
 
     engines.use(base["engine"])
     found: dict = {"prefill_tokens_per_s": proofs.prefill_rate(engines.urls)}

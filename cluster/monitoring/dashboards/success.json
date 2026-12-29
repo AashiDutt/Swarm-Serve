@@ -379,6 +379,7 @@
         "defaults": {
           "unit": "percentunit",
           "min": 0,
+          "max": 1,
           "custom": {
             "lineWidth": 2,
             "fillOpacity": 8

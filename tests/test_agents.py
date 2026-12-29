@@ -116,6 +116,28 @@ def test_every_run_gets_the_same_work_at_the_same_time():
     assert not pilot & {j.task.id for j in one}
 
 
+def test_the_trial_uses_the_tasks_of_the_runs(tmp_path, monkeypatch):
+    seen = {"pilot": [], "": []}
+
+    async def job(job, *, slo_s, **kw):
+        seen[split].append(job.task.id)
+        await asyncio.sleep(0.02)
+        return workload.Outcome(job.index, job.swarm, job.task.id, job.task.family, job.background,
+                                job.due_s, job.due_s)
+
+    monkeypatch.setattr(workload, "run_job", job)
+    for split in seen:
+        meta = asyncio.run(workload.run(url="http://x", out=tmp_path / (split or "run"), swarms=1,
+                                        adaptive=False, team=1, arrivals_s=0.2, tasks="larger",
+                                        split=split))
+        assert meta["arrivals_s"] == (0.2 if split else None)
+    from app.tasks.larger import load_larger
+
+    every = {t.id for t in load_larger()}
+    assert set(seen[""]) == every and len(seen[""]) == 32   # a run does each task once
+    assert 0 < len(seen["pilot"]) < 32 and set(seen["pilot"]) <= every
+
+
 def test_a_swarm_shrinks_as_the_gpu_fills():
     sizes = [workload.swarm_size(workload.Load(0, r)) for r in (0.0, 0.3, 0.6, 0.9)]
     assert sizes == [5, 3, 2, 1]
@@ -304,3 +326,16 @@ def test_the_gpu_exporter_feeds_every_gpu_panel():
     wanted = {t["expr"] for p in five.build("hardware")["panels"] for t in p["targets"]
               if t["expr"].startswith("DCGM")}
     assert wanted == set(module.FIELDS.values())
+
+
+def test_the_warm_share_has_a_counter_that_starts_at_zero():
+    """A labelled counter starts at its first request, so rate() missed that request
+    and the routing panel passed 100%."""
+    from control.gateway.metrics import Metrics
+
+    metrics = Metrics()
+    assert "orch_dispatch_all_total 0" in metrics.render()
+    metrics.inc_dispatch("engine-0", "kv", sticky=True)
+    metrics.inc_dispatch("engine-1", "kv", sticky=False)
+    page = metrics.render()
+    assert "orch_dispatch_all_total 2" in page and "orch_dispatch_warm_total 1" in page

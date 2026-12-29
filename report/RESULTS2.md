@@ -153,7 +153,8 @@ One quiet user on worker B, and 24 users on worker A. There were no agents and n
 
 No call failed in another way. "0% failures" on the Locust page does not mean that all calls were served: 87% were
 refused. The live refusals came in the first minutes only. After that the live users were served and the background users
-got nothing. These users ask again within a second, and our agents wait longer.
+got nothing. These users ask again within a second, and do not obey `Retry-After`. So the 87% shows clients that push
+too hard, and not a normal load. Our agents waited at most 5 s, also when the latency rule asked for 10 s.
 
 ## 7. Alerts
 
@@ -169,8 +170,19 @@ needs a planned-restart switch before real use.
 - Overflow is a recorded decision. Nothing was sent to a remote model.
 - One GPU, so there is no KV transfer between machines and no test of placement over many GPUs.
 
-## 9. Next
+## 9. Corrected after the runs
+
+These corrections have local tests only. **The results above come from the code before them.**
+
+- **Retry:** the agents and the Locust users now wait as long as `Retry-After` asks, plus a random part of up to 25%.
+- **V2 trial:** it now uses the V2 tasks and their time limit, in another order than the runs.
+- **Routing panel:** "Share sent to a worker that should hold the prefix" could pass 100%. The counter of all requests
+  started with the first request of each worker, so Prometheus missed that one. The gateway now has a counter that
+  starts at zero. The saved counters were always correct.
+- **Gateway queue:** a lock now protects it. Run 22 lost one call without it.
+
+## 10. Next
 
 1. Repeat S1, S2, S4 and S6 with more seeds. The noise is the weak point of the V2 claim.
 2. Give background work a small fixed share, for example one request at a time, so that it does not starve.
-3. Set the V2 target from a trial with the V2 tasks.
+3. Run the corrected V2 trial, and set the V2 target from it.

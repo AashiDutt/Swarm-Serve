@@ -75,7 +75,10 @@ DASHBOARDS: dict[str, tuple[str, list]] = {
         ("Requests sent to each worker", "reqps",
          [(_rate("orch_dispatch_total", "pod, routing"), "{{pod}} {{routing}}")]),
         ("Share sent to a worker that should hold the prefix", "percentunit",
-         [(f"{_rate('orch_dispatch_warm_total')} / {_rate('orch_dispatch_total')}", "warm")]),
+         # The second part reads recordings from before orch_dispatch_all_total. It can pass
+         # 100% there, so it is cut at 1.
+         [(f"clamp_max({_rate('orch_dispatch_warm_total')} / ({_rate('orch_dispatch_all_total')}"
+           f" or {_rate('orch_dispatch_total')}), 1)", "warm")]),
         ("Prefix cache hit rate, from the engine", "percentunit",
          [(f"{_rate('vllm:prefix_cache_hits_total', 'instance')} / "
            f"{_rate('vllm:prefix_cache_queries_total', 'instance')}", "{{instance}}")]),
@@ -152,6 +155,10 @@ DASHBOARDS: dict[str, tuple[str, list]] = {
 }
 
 
+#: The top of a share axis. Without it, Grafana draws an empty panel up to 10,000%.
+TOP = {"percentunit": 1, "percent": 100}
+
+
 def build(name: str) -> dict:
     title, panels = DASHBOARDS[name]
     return {
@@ -162,6 +169,7 @@ def build(name: str) -> dict:
                 "id": i + 1, "type": "timeseries", "title": label, "datasource": SOURCE,
                 "gridPos": {"x": 12 * (i % 2), "y": 8 * (i // 2), "w": 12, "h": 8},
                 "fieldConfig": {"defaults": {"unit": unit, "min": 0,
+                                             **({"max": TOP[unit]} if unit in TOP else {}),
                                              "custom": {"lineWidth": 2, "fillOpacity": 8}},
                                 "overrides": []},
                 "options": {"legend": {"displayMode": "list", "placement": "bottom"},

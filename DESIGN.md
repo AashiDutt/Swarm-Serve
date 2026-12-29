@@ -398,7 +398,8 @@ with controls on, and Locust got 14 of 3,339 background calls answered. A small 
 add it now, because no GPU run would have tested it.
 
 **A mistake in our trial.** The V2 trial ran one agent for each swarm and the old tasks, so it did not find an overload, and
-its target of 0.706 s was strict. A trial must use the same tasks and the same number of agents as the runs.
+its target of 0.706 s was strict. A trial must use the same tasks and the same number of agents as the runs. The code does this now.
+It has local tests only, and the V2 results still have the old target.
 
 ## Rules set before the run
 

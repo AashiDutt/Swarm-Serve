@@ -76,6 +76,7 @@
         "defaults": {
           "unit": "percentunit",
           "min": 0,
+          "max": 1,
           "custom": {
             "lineWidth": 2,
             "fillOpacity": 8
@@ -95,7 +96,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum (rate(orch_dispatch_warm_total[30s])) / sum (rate(orch_dispatch_total[30s]))",
+          "expr": "clamp_max(sum (rate(orch_dispatch_warm_total[30s])) / (sum (rate(orch_dispatch_all_total[30s])) or sum (rate(orch_dispatch_total[30s]))), 1)",
           "legendFormat": "warm",
           "datasource": {
             "type": "prometheus",
@@ -122,6 +123,7 @@
         "defaults": {
           "unit": "percentunit",
           "min": 0,
+          "max": 1,
           "custom": {
             "lineWidth": 2,
             "fillOpacity": 8

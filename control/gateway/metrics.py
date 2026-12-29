@@ -339,6 +339,10 @@ class Metrics:
         for (pod, routing), n in sorted(self.dispatch_total.items()):
             lines.append(f'orch_dispatch_total{{pod="{pod}",routing="{routing}"}} {n}')
         lines += [
+            # No labels, so it is there from zero. A labelled series starts at its
+            # first request, and rate() does not see that one.
+            "# TYPE orch_dispatch_all_total counter",
+            f"orch_dispatch_all_total {sum(self.dispatch_total.values())}",
             "# HELP orch_dispatch_warm_total Dispatches to a worker that should"
             " already hold part of the prompt",
             "# TYPE orch_dispatch_warm_total counter",

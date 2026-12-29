@@ -76,6 +76,7 @@ class _Answer:
     def __init__(self, status: int, lines: list[str], error: dict | None = None) -> None:
         self.status_code, self.lines, self.error = status, lines, error
         self.elapsed, self.text, self.ended = timedelta(seconds=0.5), "", None
+        self.headers = {"Retry-After": "10"} if error else {}
 
     def __enter__(self):
         return self
@@ -98,6 +99,8 @@ class _Answer:
 
 def test_locust_sends_live_long_and_background_streams(monkeypatch) -> None:
     module, fired = _locustfile(monkeypatch)
+    waits = []
+    monkeypatch.setattr(module.time, "sleep", waits.append)
     word = "data: " + json.dumps({"choices": [{"delta": {"content": "x"}}]})
     broken = "data: " + json.dumps({"error": {"code": "no_eligible_pod"}})
     cases = [(module.LiveAgent, _Answer(200, [word, "data: [DONE]"]), "success"),
@@ -119,6 +122,17 @@ def test_locust_sends_live_long_and_background_streams(monkeypatch) -> None:
     assert tenants[:3] == ["locust-live", "locust-long", "batch-locust"]
     assert [f["request_type"] for f in fired] == ["first token", "503 kv_pressure"]
     assert fired[0]["response_time"] >= 500
+    assert len(waits) == 1 and 10 <= waits[0] <= 12.5       # only the refused user waits
+
+
+def test_a_client_never_comes_back_before_retry_after() -> None:
+    from app.retry import retry_wait
+
+    waits = [retry_wait("10") for _ in range(200)]
+    assert min(waits) >= 10 and max(waits) <= 12.5
+    assert len(set(waits)) > 100                            # not all at the same time
+    assert 1 <= retry_wait(None) <= 1.25 and 1 <= retry_wait("Wed, 21 Oct") <= 1.25
+    assert retry_wait("9999") <= 75
 
 
 def test_two_folders_two_entrypoints() -> None:
