@@ -57,39 +57,52 @@ class Overflow:
             resp = self._call_local(req)
             local_ms += _ms(t1)
             return self._finish(req, resp, via="local", local_ms=local_ms)
-        if resp.status in (503, 529) and self._may_leave(req, resp, begun, t0):
-            return self._overflow(req, resp, local_ms=local_ms, t0=t0)
-        return self._finish(req, resp, via="local", local_ms=local_ms)
+        if resp.status not in (503, 529) or resp.error == "slice_oom":
+            return self._finish(req, resp, via="local", local_ms=local_ms)
+        target = self._target()
+        stay, used = self._why_stay(req, begun, t0, target)
+        decision = {"overflow_model": os.environ.get("OVERFLOW_MODEL", "").strip() or None,
+                    "overflow_used": used, "overflow_limit": _limit()} if target != "off" else {}
+        if stay:
+            return self._finish(req, resp, via="local", local_ms=local_ms,
+                                decision={**decision, "stay": stay})
+        if target == "record":
+            METRICS.overflow_would_total += 1
+            return self._finish(req, resp, via="local", local_ms=local_ms,
+                                decision={**decision, "happened": "would_overflow"})
+        METRICS.inc_overflow()
+        return self._overflow(req, resp, local_ms=local_ms, t0=t0, decision=decision)
 
-    def _may_leave(self, req: Request, resp: Response, begun: threading.Event, t0: float) -> bool:
-        """Every reason to stay, cheapest first. The budget is last, because
-        asking for it spends it."""
-        if resp.error == "slice_oom" or req.cancel.cancelled():
-            return False
+    def _target(self) -> str:
+        """`send` with an endpoint. `record` with only a model name: the same
+        decision and the same budget, written down, and nothing goes out."""
+        if self.backup is not None or os.environ.get("OVERFLOW_BASE_URL", "").strip():
+            return "send"
+        return "record" if os.environ.get("OVERFLOW_MODEL", "").strip() else "off"
+
+    def _why_stay(self, req: Request, begun: threading.Event, t0: float,
+                  target: str) -> tuple[str | None, int]:
+        """Every reason to stay, cheapest first, and the budget used so far.
+        The budget is last, because asking for it spends it."""
+        used = self._overflow_used
+        if target == "off":
+            return "off", used
+        if req.cancel.cancelled():
+            return "cancelled", used
         # The caller already has part of an answer. A second one from another
         # machine would be glued to it, or would make a cut answer look whole.
         if begun.is_set():
-            return False
+            return "answer_started", used
         # Background work can wait and try again. The budget is for live users.
         if is_batch(req.tenant) and os.environ.get("OVERFLOW_BATCH", "") != "1":
-            return False
-        if self.backup is None and not os.environ.get("OVERFLOW_BASE_URL", "").strip():
-            return False
+            return "background", used
         if _remaining_s(req, t0) < MIN_REMAINING_S:
-            return False
-        return self._take_one()
-
-    def _take_one(self) -> bool:
-        try:
-            limit = int(os.environ.get("OVERFLOW_MAX_REQS", "").strip() or DEFAULT_MAX_REQS)
-        except ValueError:
-            limit = 0
+            return "no_time_left", used
         with self._lock:
-            if self._overflow_used >= limit:
-                return False
+            if self._overflow_used >= _limit():
+                return "budget_spent", self._overflow_used
             self._overflow_used += 1
-        METRICS.inc_overflow()
-        return True
+            return None, self._overflow_used
 
     def _call_local(self, req: Request) -> Response:
         if self.local is not None:
@@ -105,7 +118,8 @@ class Overflow:
             max_tokens=int(req.max_new_tokens),
         )
 
-    def _overflow(self, req: Request, local_resp: Response, *, local_ms: float, t0: float) -> Response:
+    def _overflow(self, req: Request, local_resp: Response, *, local_ms: float, t0: float,
+                  decision: dict) -> Response:
         t1 = time.perf_counter()
         if self.backup is not None:
             out = self.backup.complete(req)
@@ -115,6 +129,7 @@ class Overflow:
             "local_ms": local_ms,
             "overflow_ms": _ms(t1),
             "backend": os.environ.get("OVERFLOW_BACKEND", "").strip() or None,
+            "decision": decision,
         }
         if out.status != 200:
             # The remote endpoint did not help. The local refusal is still
@@ -142,6 +157,7 @@ class Overflow:
         local_ms: float = 0.0,
         overflow_ms: float | None = None,
         overflow_status: int | None = None,
+        decision: dict | None = None,
     ) -> Response:
         resp.via = via
         resp.local_status = local_status
@@ -165,6 +181,7 @@ class Overflow:
             "reason": local_reason or resp.reason,
             "local_ms": round(local_ms, 3),
             "total_ms": round(total_ms, 3),
+            **(decision or {}),
         }
         if local_status is not None:
             event["local_status"] = local_status
@@ -183,6 +200,13 @@ class Overflow:
 
 def send(req: Request, local: Any, backup: OverflowPort | None = None) -> Response:
     return Overflow(local=local, backup=backup).send(req)
+
+def _limit() -> int:
+    """A total for the life of this gateway, which is stricter than a rate."""
+    try:
+        return int(os.environ.get("OVERFLOW_MAX_REQS", "").strip() or DEFAULT_MAX_REQS)
+    except ValueError:
+        return 0
 
 def _ms(start: float) -> float:
     return (time.perf_counter() - start) * 1000.0

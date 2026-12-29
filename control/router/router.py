@@ -26,7 +26,9 @@ Scorer = Callable[[Snapshot, Request], float | None]
 
 TOP_K = 4
 
-ROUTINGS = ("kv", "round_robin")
+#: `kv` is the holder of the prefix first, then the better of two. The last
+#: three are comparisons for an experiment.
+ROUTINGS = ("kv", "round_robin", "least_loaded", "random", "max")
 
 
 def routing_mode() -> str:
@@ -227,7 +229,9 @@ class Router:
             # The split path below is kept for a genuinely disaggregated
             # deployment, where the two pools are different machines and the
             # KV hop is real.
-            picked = self.pick(self.prefill, PREFILL_SCORERS, req)
+            mode = routing_mode()
+            picked = self.pick(self.prefill, PREFILL_SCORERS, req,
+                               policy=None if mode == "kv" else mode)
             if isinstance(picked, Shed):
                 return picked
             return Handoff(prefill=picked, decode=picked)
@@ -279,6 +283,7 @@ class Router:
             return _shed_fleet("timeout_queue")
         if under_deadline:
             eligible = under_deadline
+        eligible = [ws for ws in eligible if ws[0].id not in req.avoid] or eligible
 
         scored = [(self._score(snap, req, scorers), worker) for worker, snap in eligible]
         mode = policy or self.policy
@@ -293,7 +298,7 @@ class Router:
         if mode == "random":
             chosen = self.rng.choice([w for _, w in scored])
         elif mode == "least_loaded":
-            chosen = min(eligible, key=lambda ws: self._load_key(ws[1]))[0]
+            chosen = min(eligible, key=lambda ws: self._load_key(ws[1], req))[0]
         elif mode == "max" or len(scored) == 1:
             chosen = max(scored, key=lambda t: t[0])[1]
         else:
@@ -400,10 +405,10 @@ class Router:
         return b[0]
 
     @staticmethod
-    def _load_key(snap: Snapshot) -> tuple[int, float]:
+    def _load_key(snap: Snapshot, req: Request | None = None) -> tuple[int, float]:
         if snap.waiting is None and snap.running is None and snap.kv_free_ratio is None:
             return (1, 10**12)
-        return (0, _engine_load(snap))
+        return (0, _engine_load(snap, req))
 
     @staticmethod
     def _queue_wait_s(snap: Snapshot) -> float:

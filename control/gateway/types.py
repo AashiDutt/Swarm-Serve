@@ -136,6 +136,9 @@ class Request:
     # Tokens each worker should already hold for this prompt. None means the
     # index was not consulted, and the older whole-prefix record is used.
     matched: dict[str, int] | None = field(default=None, repr=False, compare=False)
+    # Workers that are much slower than the others now. Place uses one only
+    # when no other worker can take the request.
+    avoid: set[str] = field(default_factory=set, repr=False, compare=False)
     # Requests of ours already queued or seated per worker, right now. The
     # engine's own counts can be a second old.
     backlog: dict[str, int] | None = field(default=None, repr=False, compare=False)

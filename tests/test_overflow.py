@@ -271,3 +271,52 @@ def test_a_whole_remote_answer_streams_with_numbered_tools_and_usage() -> None:
     chunks = [json.loads(ln[6:]) for ln in raw.splitlines() if ln.startswith("data: {")]
     assert [c["index"] for c in chunks[0]["choices"][0]["delta"]["tool_calls"]] == [0, 1]
     assert chunks[1]["usage"] == {"prompt_tokens": 7}
+
+
+# --- no endpoint: the decision is recorded, and nothing goes out
+
+@pytest.fixture
+def record_only(monkeypatch):
+    for key in ("OVERFLOW_BASE_URL", "OVERFLOW_MAX_REQS", "OVERFLOW_BATCH"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OVERFLOW_MODEL", "same-model")
+    monkeypatch.setattr("control.router.overflow._backup_http",
+                        lambda *a: pytest.fail("record-only must not call out"))
+    METRICS.reset()
+
+
+def test_a_named_model_without_an_endpoint_only_records(record_only) -> None:
+    resp = Overflow(local=Local()).send(_req())
+    assert (resp.status, resp.reason, resp.via) == (503, "queue_depth", "local")
+    assert resp.headers["Retry-After"] == "2"
+    event = TRACES.events[-1]
+    assert event["happened"] == "would_overflow"
+    assert (event["overflow_model"], event["overflow_used"], event["overflow_limit"]) == ("same-model", 1, 20)
+    assert (METRICS.overflow_would_total, METRICS.overflow_total) == (1, 0)
+
+
+def test_the_recorded_decisions_stop_at_the_limit(record_only, monkeypatch) -> None:
+    monkeypatch.setenv("OVERFLOW_MAX_REQS", "2")
+    gate = Overflow(local=Local())
+    for _ in range(3):
+        gate.send(_req())
+    assert METRICS.overflow_would_total == 2
+    assert TRACES.events[-1]["stay"] == "budget_spent"
+
+
+@pytest.mark.parametrize("status,error,tenant,stay", [
+    (400, "invalid_request_error", "lab", None), (429, "rate_limit_error", "lab", None),
+    (500, "server_error", "lab", None), (503, "slice_oom", "lab", None),
+    (503, "server_is_overloaded", "batch-8", "background"),
+])
+def test_what_must_stay_is_not_recorded_as_overflow(record_only, status, error, tenant, stay) -> None:
+    assert Overflow(local=Local(status, error)).send(_req(tenant=tenant)).status == status
+    event = TRACES.events[-1]
+    assert event["happened"] != "would_overflow" and event.get("stay") == stay
+    assert METRICS.overflow_would_total == 0
+
+
+def test_without_a_model_overflow_is_off(record_only, monkeypatch) -> None:
+    monkeypatch.delenv("OVERFLOW_MODEL")
+    Overflow(local=Local()).send(_req())
+    assert TRACES.events[-1]["stay"] == "off" and METRICS.overflow_would_total == 0

@@ -17,6 +17,7 @@ from control.gateway.signals import (
     queue_bound,
     shed_status,
     should_shed,
+    slow_workers,
 )
 from control.gateway.reserve import (
     DrainRate, Grant, Ledger, OutputEstimator, SLOGate, env_float,
@@ -272,8 +273,12 @@ class Gateway:
             reason = should_shed(
                 fleet, req.prompt_tokens + req.reserved_output, reserving=True
             )
-            if reason is None and is_batch(req.tenant) and self.slo.refuses(now):
-                reason = "ttft_slo"
+            req.avoid = slow_workers(fleet)
+            if reason is None and is_batch(req.tenant):
+                if self.slo.refuses(now):
+                    reason = "ttft_slo"
+                elif req.avoid:
+                    reason = "p99_spread"
             if reason is None and estimate is not None and estimate > req.timeout_s:
                 reason = "deadline_unmeetable"
             if reason:

@@ -32,7 +32,7 @@ STAGES = ("trial", "runs", "proofs", "report")
 KEYS = {
     "engine": {"profile": ("normal", "constrained", "severe"), "workers": (1, 2),
                "prefix_caching": (True, False)},
-    "gateway": {"controls": ("off", "admit", "on"), "routing": ("kv", "round_robin"),
+    "gateway": {"controls": ("off", "admit", "on"), "routing": ("kv", "round_robin", "least_loaded", "random", "max"),
                 "reserve": ("adaptive", "max"), "queue": ("priority", "fifo")},
     "agents": {"swarms": int, "background": int, "adaptive": (True, False), "team": (1, 2, 3, 4, 5),
                "task_every_s": (int, float), "arrivals_s": (int, float),

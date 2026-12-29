@@ -274,6 +274,20 @@ class Fleet:
         return INTER_TOKEN_S
 
 
+def slow_workers(fleet: Fleet) -> set[str]:
+    """The worker whose recent TTFT is far above the others'. At most one:
+    `tail_spread` compares the slowest with the rest."""
+    spread = tail_spread(fleet)
+    if spread is None or spread <= TAIL_SPREAD_RATIO:
+        return set()
+    slowest = max(
+        (r for r in fleet.replicas
+         if r.healthy and r.interval_ttft_count >= TAIL_SPREAD_MIN_SAMPLES),
+        key=lambda r: r.interval_ttft_s or 0.0,
+    )
+    return {slowest.pod_id}
+
+
 def tail_spread(fleet: Fleet) -> float | None:
     """How far the slowest replica sits above the fleet's median.
 
@@ -335,6 +349,10 @@ def should_shed(fleet: Fleet, est_tokens: int, *, reserving: bool = False) -> st
         return "queue_depth"
     if not reserving and fleet.headroom_tokens < est_tokens:
         return "no_headroom"
+    if reserving:
+        # One slow worker is not a full fleet. The gateway then refuses only
+        # background work, and Place sends live work to the other workers.
+        return None
     # Checked last. A straggler is a reason to refuse only once the ordinary
     # capacity gates are satisfied; otherwise the more specific reason is the
     # one worth recording.

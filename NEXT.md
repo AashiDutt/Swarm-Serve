@@ -21,13 +21,14 @@
           Request scheduler, one queue for each worker:
             deadline, priority, aging, KV reserve                     [now]
           Tenant limit, KV over 90%, stale metrics                    [local]
+          Slow worker: live work avoids it, background is refused     [local]
           Slow start for a returned worker                            [new]
              |                      |                      |
           Queue A                Queue B            503 / 529 only
              |                      |                      v
              v                      v               OVERFLOW     [local]
- LAYER 3  Worker A :8000         Worker B :8001     Modal L4, same model,
-          vLLM scheduler         vLLM scheduler     max 20 requests
+ LAYER 3  Worker A :8000         Worker B :8001     decision is recorded,
+          vLLM scheduler         vLLM scheduler     nothing is sent, max 20
           prefill + decode       prefill + decode
           KV 30,464 tokens       KV 30,464 tokens   (40% test limit)  [now]
              |                      |
@@ -74,12 +75,11 @@ Test all changes with the stub engines first.
 | # | Experiment | What it must show | Time |
 |---|---|---|---|
 | - | Setup and smoke test | Record the default `max_num_batched_tokens` | 45 min |
-| A1 | Each admission rule. KV over 90% on one worker, then on both. | Correct status, reason and retry time. No engine call for a refusal. Recovery. Alerts fire. | 20 min |
+| A1 | Each admission rule. KV over 90% on one worker, then on both. | Correct status, reason and retry time. No engine call for a refusal. Recovery. Overflow decisions are recorded, up to the limit. Alerts fire. | 20 min |
 | A2 | Full KV pool: controls off, controls on, then one engine | The next limit after KV | 30 min |
 | A3 | Long new prompts beside live answers, then load in steps | Time between tokens, what fails first, recovery | 40 min |
 | A4 | One agent for each task, controls on, 2 runs | If small teams and the gateway rules work together | 15 min |
 | A5 | Queue order, and warm-up after 10 restarts | Which request starts first, and the first TTFT | 30 min |
-| A6 | Overflow to live Modal | 503 and 529 leave. 400, 429, 500 and `slice_oom` stay. The limit of 20 holds. | 15 min |
 | A7 | Restart a worker, with and without slow start | p95 and p99 TTFT, errors | 15 min |
 | - | Copy the results to the Mac | All files are there | 15 min |
 
@@ -101,7 +101,7 @@ Use an unequal load: a heavy swarm on one worker, one live user on the other. Ke
 | # | Experiment | Time |
 |---|---|---|
 | - | Setup and export | 60 min |
-| P1 | Placement: `p2c`, `least_loaded`, `random`, `max`, 2 runs each. `ORCH_ROUTING` must support them first. | 60 min |
+| P1 | Placement: `p2c`, `least_loaded`, `random`, `max`, 2 runs each. `ORCH_ROUTING` supports `least_loaded`, `random` and `max`; `kv` is prefix first, then `p2c`. | 60 min |
 | P2 | Shared KV with LMCache, for a real hop. First check that it supports vLLM 0.36.0. | 50 min |
 | P3 | Other `max_num_batched_tokens` and `max_num_seqs`, one change for each run | 35 min |
 
@@ -109,12 +109,12 @@ Use an unequal load: a heavy swarm on one worker, one live user on the other. Ke
 
 | | Planned | With 25% spare time | Cost |
 |---|---|---|---|
-| Session A | 3.8 h | 4.7 h | $4.10 to $5.10 |
+| Session A | 3.5 h | 4.4 h | $3.80 to $4.80 |
 | Session B | 1.7 h | 2.1 h | $1.80 to $2.30 |
-| **A and B** | **5.4 h** | **6.8 h** | **$5.90 to $7.40** |
+| **A and B** | **5.2 h** | **6.5 h** | **$5.60 to $7.10** |
 | Session C | 3.4 h | 4.3 h | $3.70 to $4.70 |
 
-Modal L4 is extra: probably less than $1 for 30 minutes. **Budget for A, B and Modal: $10.**
+**Budget for A and B: $10.** Modal is not needed: the instructor accepts a recorded overflow decision with a named model, a reason and a limit.
 
 One full run took 6 to 7 minutes in the first session. A change of engine settings added about 2 minutes.
 
@@ -128,21 +128,22 @@ One full run took 6 to 7 minutes in the first session. A change of engine settin
 6. Save a pass or fail file and the raw scrapes for each proof.
 7. Report null results and failures. Never invent a number, and never claim a planned feature as built.
 
-**Not planned:** KEDA, a prefill/decode split with Mooncake or NIXL (it needs two GPUs), a harness that improves itself, FP8 (this GPU does not support it).
+**Not planned:** a live overflow server (the code can call one, tested with a stub), KEDA, a prefill/decode split with Mooncake or NIXL (it needs two GPUs), a harness that improves itself, FP8 (this GPU does not support it).
 
 ## Progress
 
 | Part | Status |
 |---|---|
 | 1 | Done. The memory values are those of the rented card. |
-| 2 | Overflow code done (C5), and tested with a stub remote server. The live Modal test is A6. |
+| 2 | Overflow done (C5). It records the decision and sends nothing when only `OVERFLOW_MODEL` is set. Tested on stub engines. The GPU test is part of A1. |
 | 3 | Guardrail counter (first half of C2) and rules script (first half of C7) done, and tested on stub engines. The GPU test is A1. |
-| 4 to 8 | Not started |
+| 4 | Slow worker rule and three comparison policies done, and tested on stub engines. The GPU test is part of A1. The comparison is P1. |
+| 5 to 8 | Not started |
 
 Found in Part 3:
 
 - Fixed: after a bad overload, the wait estimate stayed high and every call was refused with `deadline_unmeetable`. The 15 runs had no such refusal.
 - Fixed: a new gateway read the old TTFT history of an engine as current, and could refuse with `p99_spread`.
 - Fixed: a frozen worker made every call and `/metrics` wait for the full timeout. Now one call waits.
-- Open: `p99_spread` refuses calls for the whole fleet while one worker is still fast. Part 4 must decide if the router avoids the slow worker instead.
-- `no_headroom` cannot occur when the gateway controls are on, because the request then waits for KV in our queue. `kv_free` is only a name, and no code uses it.
+- Fixed in Part 4: `p99_spread` refused all calls while one worker was still fast. Now live calls go to the other worker, and only background calls are refused.
+- `no_headroom` cannot occur when the gateway controls are on, because the request then waits for KV in our queue. `kv_free` comes from Place, when every worker is full and nothing runs that could free memory. No run or test has met it.

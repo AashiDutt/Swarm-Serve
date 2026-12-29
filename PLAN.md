@@ -137,7 +137,7 @@ An exit for when our GPU is full. The local GPU is always tried first. Load bala
 
 - 429, 500 and `slice_oom` stay. Only 503 and 529 may leave, and only while overflow is on and under its limit.
 - Off during every measured experiment.
-- **Demo target:** the same Qwen3-4B-Instruct-2507 on a short-lived Modal endpoint, so answers and tool calls keep the same format. The owner starts it and sets its key.
+- **Fallback model:** the same Qwen3-4B-Instruct-2507, so answers and tool calls keep the same format. The decision is recorded and nothing is sent, unless `OVERFLOW_BASE_URL` is set.
 - **Limiter:** `OVERFLOW_MAX_REQS=20`. After that, callers get the 503.
 - **Reuse:** `control/router/overflow.py` already has the rules and the limit. Layer 2 adds tool calls to it.
 - **Proof (during step 10):** one 503 that leaves and is answered, one 429 that stays, and the cap being reached. Its cost is reported separately from the main GPU.

@@ -337,7 +337,7 @@
     {
       "id": 8,
       "type": "timeseries",
-      "title": "Sent to the remote endpoint",
+      "title": "Overflow: sent, or recorded only",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -372,7 +372,16 @@
         {
           "refId": "A",
           "expr": "sum (rate(orch_overflow_total[30s]))",
-          "legendFormat": "overflow",
+          "legendFormat": "sent",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum (rate(orch_overflow_would_total[30s]))",
+          "legendFormat": "recorded only",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"

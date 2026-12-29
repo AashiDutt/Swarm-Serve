@@ -33,6 +33,9 @@ from control.gateway.signals import KV_PRESSURE, STALE_S, WAITING_CEILING, shed_
 
 SETUP = {"profile": "constrained", "workers": 2, "prefix_caching": True}
 OPTIONS = {"controls": "on", "routing": "kv", "reserve": "adaptive", "queue": "priority"}
+#: The same model, so an answer or a tool call has the same format wherever it
+#: was made, and a task can go on with it.
+FALLBACK = "Qwen/Qwen3-4B-Instruct-2507"
 COUNT = "Count from 1 to 5000 in words. Write every number.\n"
 #: The gateway reads each engine about once a second.
 SEEN_S = 1.5
@@ -78,8 +81,8 @@ class Load:
 
 
 class Rules:
-    def __init__(self, proof: Proof, engines: Engines) -> None:
-        self.proof, self.engines = proof, engines
+    def __init__(self, proof: Proof, engines: Engines, out: Path) -> None:
+        self.proof, self.engines, self.out = proof, engines, out
 
     def each(self, name: str) -> list[float]:
         return [metric(u, name) for u in self.engines.urls]
@@ -257,37 +260,87 @@ class Rules:
 
     def straggler(self) -> None:
         """Long new prompts on one worker, very short ones on the other."""
-        answers = []
+        fast, slow = self.pods()
+        refused, live = [], []
+        before = metric(GATEWAY, "orch_dispatch_total", pod=slow)
         with Load() as load:
             for _ in range(2):
                 load.add(load.repeat, self.engines.urls[0], 10)
             for _ in range(6):
                 load.add(load.repeat, self.engines.urls[1], 800)
-            end = time.monotonic() + 15
+            end = time.monotonic() + 12
             while time.monotonic() < end:
-                answers.append(ask(GATEWAY, prose(20)))
-                time.sleep(0.2)
-        found = Counter(f"{a['status']} {a['reason'] or 'served'}" for a in answers)
-        hits = [a for a in answers if a["reason"] == "p99_spread"]
-        self.proof.check("One worker is much slower to its first token: calls are refused",
-                         all((h["status"], h["retry_after"]) == (503, "2") for h in hits) if hits else None,
-                         f"{dict(found)}")
+                got = ask(GATEWAY, prose(20), tenant="batch-1")
+                if got["reason"] == "p99_spread":
+                    refused.append(got)
+                    was = metric(GATEWAY, "orch_dispatch_total", pod=slow)
+                    answer = ask(GATEWAY, prose(20), tenant="live")
+                    moved = metric(GATEWAY, "orch_dispatch_total", pod=slow) - was
+                    live.append((answer["status"], moved))
+                time.sleep(0.1)
+        seen = f"{len(refused)} background calls refused"
+        self.proof.check("One worker is much slower: background work is refused",
+                         all((h["status"], h["retry_after"]) == (503, "2") for h in refused)
+                         if refused else None, seen)
+        served = sum(s == 200 for s, _ in live)
+        away = sum(not m for _, m in live)
+        # The state can end between the two calls, so not every one must match.
+        self.proof.check("Live work is served at the same time, by the other worker",
+                         served == len(live) and away >= 0.9 * len(live) if live else None,
+                         f"{served} of {len(live)} served, {away} of them not on the slow worker {slow}")
         self.recovers("the slow worker recovered")
+
+    def overflow(self) -> None:
+        """The decision only. No endpoint is set, so nothing leaves this machine."""
+        trace = self.out / "overflow" / "trace.jsonl"
+        with Load() as load:
+            for url in self.engines.urls:
+                for _ in range(32 + 2 * WAITING_CEILING):
+                    load.add(load.hold, url, 20, 500)
+            limit = WAITING_CEILING * len(self.engines.urls)
+            ready = until(15, lambda: sum(self.each("vllm:num_requests_waiting")) > limit) is not None
+            time.sleep(SEEN_S)
+            background = ask(GATEWAY, prose(50), tenant="batch-1")
+            answers = [ask(GATEWAY, prose(50), tenant="live") for _ in range(5)]
+        rows = [json.loads(line) for line in trace.read_text().splitlines()][-6:]
+        ready = ready and [a["status"] for a in [background, *answers]] == [503] * 6
+        did = [r.get("stay") or r["happened"] for r in rows]
+        self.proof.check("A 503 for live work is recorded as overflow, up to the limit",
+                         did[1:6] == ["would_overflow"] * 3 + ["budget_spent"] * 2 if ready else None,
+                         f"{did[1:6]}, limit 3, model {rows[1].get('overflow_model')}")
+        self.proof.check("The app still gets the 503 and its retry time",
+                         all(a["retry_after"] for a in answers) if ready else None,
+                         f"{[(a['status'], a['reason'], a['retry_after']) for a in answers[:1]]}")
+        self.proof.check("Background work stays", did[0] == "background" if ready else None, did[0])
+        sent = metric(GATEWAY, "orch_overflow_total")
+        would = metric(GATEWAY, "orch_overflow_would_total")
+        self.proof.check("Nothing was sent out", sent == 0 and (would == 3 or not ready),
+                         f"{sent:g} sent, {would:g} recorded")
+        self.recovers("the vLLM queue emptied")
+        late = ask(GATEWAY, prose(600), timeout_s=0.01)
+        last = json.loads(trace.read_text().splitlines()[-1])
+        self.proof.check("A 429 stays, and is not an overflow decision",
+                         late["status"] == last["status"] == 429 and "overflow_model" not in last,
+                         f"{late['status']} {late['reason']}")
 
 
 def run(engines: Engines, out: Path, env: dict, only: str | None = None) -> Proof:
     proof = Proof("Each guardrail and admission rule")
     engines.use(SETUP)
-    rules = Rules(proof, engines)
+    rules = Rules(proof, engines, out)
     for name, change, steps in (
         ("rules", {}, (rules.guardrails, rules.at_the_door, rules.kv, rules.engine_queue,
-                       rules.stale, rules.straggler)),
+                       rules.stale)),
+        ("straggler", {}, (rules.straggler,)),
+        # The model is named and no endpoint is set: decide, record, send nothing.
+        ("overflow", {"OVERFLOW_MODEL": FALLBACK, "OVERFLOW_MAX_REQS": "3"}, (rules.overflow,)),
         ("tenant", {"ORCH_TENANT_TOKENS_PER_MIN": "1500"}, (rules.tenant,)),
         ("slo", {"ORCH_TTFT_TARGET_S": "0.001"}, (rules.slo,)),
         ("seats", {"ORCH_SEATS": "1"}, (rules.expired,)),
     ):
         if only and name != only:
             continue
+        (out / name / "trace.jsonl").unlink(missing_ok=True)
         with Gateway(out / name, engines.urls, OPTIONS, **{**env, **change}):
             for step in steps:
                 print(f"== {step.__name__}", flush=True)
@@ -302,7 +355,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", default="results/rules")
     parser.add_argument("--stub", action="store_true")
-    parser.add_argument("--only", choices=("rules", "tenant", "slo", "seats"))
+    parser.add_argument("--only", choices=("rules", "straggler", "overflow", "tenant", "slo", "seats"))
     args = parser.parse_args()
     out, env = Path(args.output).resolve(), {}
     if not args.stub:

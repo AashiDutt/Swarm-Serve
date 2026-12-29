@@ -81,7 +81,9 @@ DASHBOARDS: dict[str, tuple[str, list]] = {
         ("Preemptions", "reqps", [(_rate("vllm:num_preemptions_total", "instance"),
                                    "{{instance}}")]),
         ("Worker restarts seen", "short", [("orch_worker_restarts_total", "restarts")]),
-        ("Sent to the remote endpoint", "reqps", [(_rate("orch_overflow_total"), "overflow")]),
+        ("Overflow: sent, or recorded only", "reqps", [(_rate("orch_overflow_total"), "sent"),
+                                                      (_rate("orch_overflow_would_total"),
+                                                       "recorded only")]),
     ]),
     "inference": ("4. Inference performance", [
         ("TTFT at the engine", "s",

@@ -184,6 +184,7 @@ class Metrics:
         self.planner_desired = {"prefill": 0, "decode": 0}
         self.overflow_total = 0
         self.overflow_failed_total = 0
+        self.overflow_would_total = 0
         self.completed_total = 0
         self.kv_transfer_total = 0
         self.kv_transfer_tokens = 0
@@ -507,6 +508,9 @@ class Metrics:
             "# HELP orch_overflow_failed_total Sent out, but the remote endpoint gave no answer",
             "# TYPE orch_overflow_failed_total counter",
             f"orch_overflow_failed_total {self.overflow_failed_total}",
+            "# HELP orch_overflow_would_total Would have left. No endpoint is set, so nothing was sent",
+            "# TYPE orch_overflow_would_total counter",
+            f"orch_overflow_would_total {self.overflow_would_total}",
             "# TYPE orch_completed_total counter",
             f"orch_completed_total {self.completed_total}",
             "# TYPE orch_kv_transfer_total counter",
