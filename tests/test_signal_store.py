@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import sys
+import threading
+
 from control.gateway.admission import Gateway
 from control.gateway.signals import (
     Fleet,
@@ -164,3 +167,64 @@ def test_place_score_trades_prefix_against_load() -> None:
     heavy = place_score(matched=0, prompt=20_000, load=score_load(40, 8, 0.9))
     assert light > heavy
     assert queue_bound(50, budget_s=1, floor=1) == 50
+
+
+def test_queue_reads_while_other_threads_write():
+    """Run 22 lost one call here: a thread copied the queue while another changed it."""
+    store = MemoryStore()
+    for i in range(200):
+        store.push_queue({"request_id": f"old-{i}", "deadline": 1e9, "enqueued_at": 0})
+    stop, errors = threading.Event(), []
+
+    def write(name):
+        i = 0
+        while not stop.is_set():
+            store.push_queue({"request_id": f"{name}-{i}", "deadline": 1e9, "enqueued_at": 0})
+            store.drop_queue(f"{name}-{i}")
+            i += 1
+
+    def read(call):
+        try:
+            for _ in range(400):
+                call()
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    writers = [threading.Thread(target=write, args=(n,), daemon=True) for n in ("a", "b")]
+    readers = [threading.Thread(target=read, args=(call,), daemon=True)
+               for call in (store.queue_items, lambda: store.pop_next(0) and None)]
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)  # change threads often, so the error shows quickly
+    try:
+        for t in writers + readers:
+            t.start()
+        for t in readers:
+            t.join(30)
+    finally:
+        stop.set()
+        sys.setswitchinterval(before)
+    assert not errors
+    assert not any(t.is_alive() for t in readers)
+
+
+def test_two_threads_never_pop_the_same_request():
+    store = MemoryStore()
+    for i in range(400):
+        store.push_queue({"request_id": str(i), "deadline": 1e9, "enqueued_at": 0})
+    got = []
+
+    def pop():
+        while (item := store.pop_next(0)) is not None:
+            got.append(item["request_id"])
+
+    threads = [threading.Thread(target=pop) for _ in range(4)]
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+    finally:
+        sys.setswitchinterval(before)
+    assert sorted(got, key=int) == [str(i) for i in range(400)]

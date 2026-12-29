@@ -89,6 +89,9 @@ class MemoryStore:
         self._lease_counts: dict[str, int] = {}
         self._lease_seen: set[str] = set()
         self._lease_lock = threading.Lock()
+        # Every request thread reads and changes the queue. Without a lock, a
+        # copy fails when another thread changes the queue at the same time.
+        self._queue_lock = threading.Lock()
 
     def replace_fleet(self, samples: list[ReplicaSample]) -> None:
         self._fleet = {sample.pod_id: sample for sample in samples}
@@ -144,20 +147,24 @@ class MemoryStore:
             return True
 
     def push_queue(self, item: dict) -> None:
-        self._queue[str(item["request_id"])] = dict(item)
+        with self._queue_lock:
+            self._queue[str(item["request_id"])] = dict(item)
 
     def queue_items(self) -> list[dict]:
-        return [dict(item) for item in self._queue.values()]
+        with self._queue_lock:
+            return [dict(item) for item in self._queue.values()]
 
     def drop_queue(self, request_id: str) -> None:
-        self._queue.pop(str(request_id), None)
+        with self._queue_lock:
+            self._queue.pop(str(request_id), None)
 
     def pop_next(self, now: float) -> dict | None:
-        if not self._queue:
-            return None
-        nxt = min(self._queue.values(), key=lambda item: _order(item, now))
-        self.drop_queue(str(nxt["request_id"]))
-        return dict(nxt)
+        # Choose and remove under one lock, so two threads never get the same item.
+        with self._queue_lock:
+            if not self._queue:
+                return None
+            nxt = min(self._queue.values(), key=lambda item: _order(item, now))
+            return self._queue.pop(str(nxt["request_id"]))
 
     def note_arrival(self, now: float) -> float:
         self._arrivals = [ts for ts in self._arrivals if now - ts <= ARRIVAL_WINDOW_S]
