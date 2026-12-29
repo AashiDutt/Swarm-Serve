@@ -71,7 +71,9 @@ def sse_from_completion(body: dict, *, model: str = "text") -> bytes:
     first = (body.get("choices") or [{}])[0]
     calls = (first.get("message") or {}).get("tool_calls") if isinstance(first, dict) else None
     if calls:
-        delta["tool_calls"] = calls
+        # A stream numbers its tool calls. Without the number a client joins
+        # two calls into one.
+        delta["tool_calls"] = [{"index": i, **call} for i, call in enumerate(calls)]
     chunk = {
         "id": body.get("id") or "orch",
         "object": "chat.completion.chunk",
@@ -84,7 +86,11 @@ def sse_from_completion(body: dict, *, model: str = "text") -> bytes:
             }
         ],
     }
-    return f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode("utf-8")
+    pieces = [chunk]
+    if body.get("usage"):
+        pieces.append({**chunk, "choices": [], "usage": body["usage"]})
+    lines = "".join(f"data: {json.dumps(piece)}\n\n" for piece in pieces)
+    return f"{lines}data: [DONE]\n\n".encode("utf-8")
 
 class SSEStream:
     """Writes OpenAI stream chunks to the socket as the engine produces them.

@@ -1,16 +1,23 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from control.router.overflow import FakeOverflow, send
+import pytest
+
+from control.gateway.serve import sse_from_completion
+from control.router.overflow import DEFAULT_MAX_REQS, FakeOverflow, Overflow, send
 from control.router.router import Router
 from control.gateway.admission import Gateway
 from control.router.kvbus import KVBus
 from control.gateway.metrics import METRICS
 from control.router.pools import FakeWorker
 from control.router.trace import TRACES
-from control.gateway.types import Request
+from control.gateway.types import Request, Response
 
 def _req(**kw) -> Request:
     base = dict(
@@ -114,3 +121,153 @@ def test_overflow_source_does_not_import_place_or_pools() -> None:
         other = root.joinpath(*rel).read_text()
         assert "router.overflow" not in other
         assert "from router.overflow" not in other
+
+
+# --- what may leave, and what the caller gets back
+
+class Local:
+    """A gateway that always gives the same answer."""
+
+    def __init__(self, status=503, error="server_is_overloaded", reason="queue_depth", stream=(), wait_s=0.0):
+        self.args, self.stream, self.wait_s, self.calls = (status, error, reason), stream, wait_s, 0
+
+    def handle(self, req: Request) -> Response:
+        self.calls += 1
+        for piece in self.stream:
+            req.on_token(piece)
+        time.sleep(self.wait_s)
+        status, error, reason = self.args
+        return Response(status=status, error=error, reason=reason, headers={"Retry-After": "2"})
+
+
+class Down(FakeOverflow):
+    def complete(self, req: Request) -> Response:
+        self.calls.append(req)
+        return Response(status=502, error="overloaded_error")
+
+
+@pytest.mark.parametrize("status,error,leaves", [
+    (503, "server_is_overloaded", True), (529, "overloaded_error", True),
+    (400, "invalid_request_error", False), (429, "rate_limit_error", False),
+    (499, "client_closed_request", False), (500, "server_error", False),
+    (503, "slice_oom", False),
+])
+def test_only_a_full_fleet_may_leave(status, error, leaves) -> None:
+    port = FakeOverflow()
+    resp = send(_req(), Local(status, error), port)
+    assert bool(port.calls) is leaves
+    assert resp.status == (200 if leaves else status)
+
+
+@pytest.mark.parametrize("status", [500, 503])
+def test_nothing_is_tried_again_after_the_first_token(status) -> None:
+    got, port, local = [], FakeOverflow(), Local(status, stream=["Hel"])
+    resp = send(_req(on_token=got.append), local, port)
+    assert got == ["Hel"] and local.calls == 1 and port.calls == []
+    assert resp.status == status, "a cut answer must not end as a 200"
+
+
+def test_background_work_stays(monkeypatch) -> None:
+    port = FakeOverflow()
+    assert send(_req(tenant="batch-8"), Local(), port).status == 503
+    assert port.calls == []
+    monkeypatch.setenv("OVERFLOW_BATCH", "1")
+    assert send(_req(tenant="batch-8"), Local(), port).status == 200
+
+
+def test_a_request_with_no_time_left_stays() -> None:
+    port = FakeOverflow()
+    assert send(_req(timeout_s=1.1), Local(wait_s=0.2), port).status == 503
+    assert port.calls == []
+
+
+def test_the_budget_holds_when_many_threads_ask_at_once(monkeypatch) -> None:
+    monkeypatch.delenv("OVERFLOW_MAX_REQS", raising=False)
+    port = FakeOverflow()
+    gate = Overflow(local=Local(), backup=port)
+    with ThreadPoolExecutor(64) as pool:
+        rows = list(pool.map(lambda i: gate.send(_req(id=str(i))), range(300)))
+    assert len(port.calls) == DEFAULT_MAX_REQS == 20
+    assert sum(r.status == 200 for r in rows) == 20
+
+
+def test_a_failed_remote_call_gives_the_local_refusal_back() -> None:
+    METRICS.reset()
+    resp = send(_req(), Local(), Down())
+    assert (resp.status, resp.reason, resp.headers["Retry-After"]) == (503, "queue_depth", "2")
+    assert TRACES.events[-1]["happened"] == "overflow_error"
+    assert METRICS.overflow_total == METRICS.overflow_failed_total == 1
+
+
+class Remote(BaseHTTPRequestHandler):
+    seen: list = []
+    status, wait_s = 200, 0.0
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).seen.append(body)
+        time.sleep(self.wait_s)
+        raw = json.dumps({"id": "r", "object": "chat.completion", "created": 1, "model": body["model"],
+                          "choices": [{"index": 0, "finish_reason": "stop",
+                                       "message": {"role": "assistant", "content": "hi"}}]}).encode()
+        try:
+            self.send_response(self.status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        except OSError:
+            pass
+
+    def log_message(self, *a) -> None:
+        pass
+
+
+@pytest.fixture
+def remote(monkeypatch):
+    kind = type("R", (Remote,), {"seen": []})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), kind)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("OVERFLOW_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
+    monkeypatch.setenv("OVERFLOW_MODEL", "same-model")
+    monkeypatch.delenv("OVERFLOW_MAX_TOKENS", raising=False)
+    yield kind
+    server.shutdown()
+    server.server_close()
+
+
+def test_the_remote_call_asks_for_the_same_answer(remote) -> None:
+    tools = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}]
+    resp = Overflow(local=Local()).send(_req(
+        max_new_tokens=1024, tools=tools, tool_choice="auto",
+        sampling={"temperature": 0.2, "top_p": 0.9, "seed": 3},
+        messages=[{"role": "user", "content": "hi"}]))
+    assert resp.status == 200 and resp.via == "overflow"
+    [sent] = remote.seen
+    assert sent["max_tokens"] == 1024, "the old limit of 64 cut agent answers"
+    assert sent["tools"] == tools and sent["tool_choice"] == "auto"
+    assert (sent["temperature"], sent["top_p"], sent["seed"]) == (0.2, 0.9, 3)
+
+
+def test_one_unit_of_budget_is_one_remote_call(remote) -> None:
+    remote.status = 503
+    assert Overflow(local=Local()).send(_req()).status == 503
+    assert len(remote.seen) == 1, "the client library must not retry on its own"
+
+
+def test_the_remote_call_gets_only_the_time_that_is_left(remote) -> None:
+    remote.wait_s = 5.0
+    began = time.monotonic()
+    resp = Overflow(local=Local(wait_s=0.5)).send(_req(timeout_s=2.0))
+    assert resp.status == 503
+    assert time.monotonic() - began < 3.0
+
+
+def test_a_whole_remote_answer_streams_with_numbered_tools_and_usage() -> None:
+    call = {"id": "a", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    raw = sse_from_completion({"choices": [{"message": {"content": None, "tool_calls": [call, call]},
+                                            "finish_reason": "tool_calls"}],
+                               "usage": {"prompt_tokens": 7}}).decode()
+    chunks = [json.loads(ln[6:]) for ln in raw.splitlines() if ln.startswith("data: {")]
+    assert [c["index"] for c in chunks[0]["choices"][0]["delta"]["tool_calls"]] == [0, 1]
+    assert chunks[1]["usage"] == {"prompt_tokens": 7}

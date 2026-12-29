@@ -2,14 +2,22 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
 from typing import Any, Protocol
 
 from control.gateway.metrics import METRICS
+from control.gateway.signals import is_batch
 from control.router.trace import TRACES
 from control.gateway.types import Request, Response, request_messages
+
+#: Requests one gateway may send out when OVERFLOW_MAX_REQS is not set.
+DEFAULT_MAX_REQS = 20
+#: With less time than this left, a remote answer would come too late.
+MIN_REMAINING_S = 1.0
+
 
 class OverflowPort(Protocol):
 
@@ -36,24 +44,52 @@ class Overflow:
         self.local = local
         self.backup = backup
         self._overflow_used = 0
+        # One thread per request, so read-then-add must be one step.
+        self._lock = threading.Lock()
 
     def send(self, req: Request) -> Response:
         t0 = time.perf_counter()
+        begun = _watch_first_piece(req)
         resp = self._call_local(req)
         local_ms = _ms(t0)
-        if resp.status == 200:
-            return self._finish(req, resp, via="local", local_ms=local_ms)
-        if resp.status in (400, 429, 499):
-            return self._finish(req, resp, via="local", local_ms=local_ms)
-        if resp.status == 500:
+        if resp.status == 500 and not begun.is_set():
             t1 = time.perf_counter()
-            retry = self._call_local(req)
-            return self._finish(req, retry, via="local", local_ms=local_ms + _ms(t1))
-        if resp.error == "slice_oom":
+            resp = self._call_local(req)
+            local_ms += _ms(t1)
             return self._finish(req, resp, via="local", local_ms=local_ms)
-        if resp.status in (503, 529):
-            return self._overflow(req, resp, local_ms=local_ms)
+        if resp.status in (503, 529) and self._may_leave(req, resp, begun, t0):
+            return self._overflow(req, resp, local_ms=local_ms, t0=t0)
         return self._finish(req, resp, via="local", local_ms=local_ms)
+
+    def _may_leave(self, req: Request, resp: Response, begun: threading.Event, t0: float) -> bool:
+        """Every reason to stay, cheapest first. The budget is last, because
+        asking for it spends it."""
+        if resp.error == "slice_oom" or req.cancel.cancelled():
+            return False
+        # The caller already has part of an answer. A second one from another
+        # machine would be glued to it, or would make a cut answer look whole.
+        if begun.is_set():
+            return False
+        # Background work can wait and try again. The budget is for live users.
+        if is_batch(req.tenant) and os.environ.get("OVERFLOW_BATCH", "") != "1":
+            return False
+        if self.backup is None and not os.environ.get("OVERFLOW_BASE_URL", "").strip():
+            return False
+        if _remaining_s(req, t0) < MIN_REMAINING_S:
+            return False
+        return self._take_one()
+
+    def _take_one(self) -> bool:
+        try:
+            limit = int(os.environ.get("OVERFLOW_MAX_REQS", "").strip() or DEFAULT_MAX_REQS)
+        except ValueError:
+            limit = 0
+        with self._lock:
+            if self._overflow_used >= limit:
+                return False
+            self._overflow_used += 1
+        METRICS.inc_overflow()
+        return True
 
     def _call_local(self, req: Request) -> Response:
         if self.local is not None:
@@ -69,44 +105,29 @@ class Overflow:
             max_tokens=int(req.max_new_tokens),
         )
 
-    def _overflow(self, req: Request, local_resp: Response, *, local_ms: float) -> Response:
-        cap = os.environ.get("OVERFLOW_MAX_REQS", "").strip()
-        if cap:
-            try:
-                limit = int(cap)
-            except ValueError:
-                limit = 0
-            if limit >= 0 and self._overflow_used >= limit:
-                return self._finish(req, local_resp, via="local", local_ms=local_ms)
-        if self.backup is not None:
-            self._overflow_used += 1
-            METRICS.inc_overflow()
-            t1 = time.perf_counter()
-            out = self.backup.complete(req)
-            return self._finish(
-                req,
-                out,
-                via="overflow",
-                local_status=local_resp.status,
-                local_reason=local_resp.reason,
-                local_ms=local_ms,
-                overflow_ms=_ms(t1),
-            )
-        if not os.environ.get("OVERFLOW_BASE_URL", "").strip():
-            return self._finish(req, local_resp, via="local", local_ms=local_ms)
-        self._overflow_used += 1
-        METRICS.inc_overflow()
+    def _overflow(self, req: Request, local_resp: Response, *, local_ms: float, t0: float) -> Response:
         t1 = time.perf_counter()
-        out = _backup_http(req)
+        if self.backup is not None:
+            out = self.backup.complete(req)
+        else:
+            out = _backup_http(req, _remaining_s(req, t0))
+        spent = {
+            "local_ms": local_ms,
+            "overflow_ms": _ms(t1),
+            "backend": os.environ.get("OVERFLOW_BACKEND", "").strip() or None,
+        }
+        if out.status != 200:
+            # The remote endpoint did not help. The local refusal is still
+            # true, and it tells the caller when to try again.
+            METRICS.overflow_failed_total += 1
+            return self._finish(req, local_resp, via="local", overflow_status=out.status, **spent)
         return self._finish(
             req,
             out,
             via="overflow",
             local_status=local_resp.status,
             local_reason=local_resp.reason,
-            local_ms=local_ms,
-            overflow_ms=_ms(t1),
-            backend=os.environ.get("OVERFLOW_BACKEND", "").strip() or None,
+            **spent,
         )
 
     def _finish(
@@ -120,6 +141,7 @@ class Overflow:
         backend: str | None = None,
         local_ms: float = 0.0,
         overflow_ms: float | None = None,
+        overflow_status: int | None = None,
     ) -> Response:
         resp.via = via
         resp.local_status = local_status
@@ -148,8 +170,11 @@ class Overflow:
             event["local_status"] = local_status
         if overflow_ms is not None:
             event["overflow_ms"] = round(overflow_ms, 3)
-        if backend:
+        if backend and overflow_ms is not None:
             event["backend"] = backend
+        if overflow_status is not None:
+            event["happened"] = "overflow_error"
+            event["overflow_status"] = overflow_status
         event.update(_outcome(resp.body))
         if isinstance(resp.body.get("kv_hop"), dict):
             event["kv_hop"] = resp.body["kv_hop"]
@@ -200,20 +225,44 @@ def _outcome(body: dict) -> dict:
         out["text"] = text[:160]
     return out
 
-def _clamp_max_tokens(req: Request) -> int:
-    raw = os.environ.get("OVERFLOW_MAX_TOKENS", "64")
-    try:
-        cap = int(raw)
-    except ValueError:
-        cap = 64
-    return max(1, min(int(req.max_new_tokens), cap))
+def _watch_first_piece(req: Request) -> threading.Event:
+    """Set as soon as any part of an answer goes to the caller."""
+    begun = threading.Event()
 
-def _backup_http(req: Request) -> Response:
+    def marked(send: Any) -> Any:
+        def forward(piece: Any) -> None:
+            begun.set()
+            send(piece)
+        return forward
+
+    if req.on_token is not None:
+        req.on_token = marked(req.on_token)
+    if req.on_tool_delta is not None:
+        req.on_tool_delta = marked(req.on_tool_delta)
+    return begun
+
+def _remaining_s(req: Request, t0: float) -> float:
+    return float(req.timeout_s) - (time.perf_counter() - t0)
+
+def _max_tokens(req: Request) -> int:
+    """What the caller asked for. An answer cut short looks like a bad answer.
+
+    OVERFLOW_MAX_TOKENS can still set a lower limit, to cap the bill.
+    """
+    asked = max(1, int(req.max_new_tokens))
+    try:
+        cap = int(os.environ.get("OVERFLOW_MAX_TOKENS", "").strip() or asked)
+    except ValueError:
+        cap = asked
+    return max(1, min(asked, cap))
+
+def _backup_http(req: Request, timeout_s: float) -> Response:
     base = os.environ.get("OVERFLOW_BASE_URL", "").rstrip("/")
     model = os.environ.get("OVERFLOW_MODEL", "")
     key = os.environ.get("OVERFLOW_API_KEY", "")
     try:
-        return _chat_completions(base, req, model=model, api_key=key, max_tokens=_clamp_max_tokens(req))
+        return _chat_completions(base, req, model=model, api_key=key, max_tokens=_max_tokens(req),
+                                 timeout_s=timeout_s)
     except Exception as exc:
         return Response(status=502, error="overloaded_error", body={"error": {"type": "overloaded_error", "message": str(exc)}})
 
@@ -235,12 +284,17 @@ def _chat_completions(
     model: str,
     api_key: str,
     max_tokens: int,
+    timeout_s: float | None = None,
 ) -> Response:
+    timeout_s = float(req.timeout_s) if timeout_s is None else timeout_s
 
     try:
         from openai import OpenAI
 
-        client = OpenAI(base_url=base, api_key=api_key or "not-needed", timeout=req.timeout_s)
+        # The client retries twice by default: three calls for one from the
+        # budget, and up to three times the caller's deadline.
+        client = OpenAI(base_url=base, api_key=api_key or "not-needed", timeout=timeout_s,
+                        max_retries=0)
         out = client.chat.completions.create(
             model=model or "lab",
             messages=request_messages(req),
@@ -268,7 +322,7 @@ def _chat_completions(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(http_req, timeout=req.timeout_s) as resp:
+        with urllib.request.urlopen(http_req, timeout=timeout_s) as resp:
             body = json.loads(resp.read().decode("utf-8"))
         return Response(status=200, body=body)
     except urllib.error.HTTPError as exc:
