@@ -36,8 +36,11 @@ KEYS = {
                 "reserve": ("adaptive", "max"), "queue": ("priority", "fifo")},
     "agents": {"swarms": int, "background": int, "adaptive": (True, False), "team": (1, 2, 3, 4, 5),
                "task_every_s": (int, float), "arrivals_s": (int, float),
-               "slo_s": (int, float), "seed": int},
+               "slo_s": (int, float), "seed": int,
+               "tasks": ("first", "larger"), "mode": ("race", "worth")},
 }
+#: Settings that came after the first experiment, with its values.
+LATER = {"tasks": "first", "mode": "race"}
 #: A laptop rehearsal: the same steps, a tenth of the time.
 STUB_AGENTS = {"task_every_s": 5, "arrivals_s": 12, "slo_s": 12}
 
@@ -46,6 +49,7 @@ def merged(reference: dict, change: dict) -> dict:
     """The reference with a run's changes. An unknown name is an error: a
     misspelt switch would otherwise repeat the reference under another label."""
     out = copy.deepcopy(reference)
+    out["agents"] = LATER | out["agents"]
     for part, values in (change or {}).items():
         for key, value in values.items():
             if key not in KEYS.get(part, {}):
@@ -66,6 +70,8 @@ def load(path: Path, stub: bool = False) -> dict:
     config = yaml.safe_load(path.read_text())
     if stub:
         config["reference"]["agents"].update(STUB_AGENTS)
+        if config["reference"]["agents"].get("tasks") == "larger":
+            config["reference"]["agents"]["slo_s"] = 40
     config["runs"] = [
         {**run, "settings": merged(config["reference"], run.get("change"))}
         for run in config["runs"]
@@ -108,7 +114,7 @@ def one_run(engines: Engines, settings: dict, out: Path, *, target_s: float, spl
             url=GATEWAY, out=out, swarms=agents["swarms"], background=agents["background"],
             adaptive=agents["adaptive"], team=agents["team"], every_s=agents["task_every_s"],
             arrivals_s=agents["arrivals_s"], slo_s=agents["slo_s"], seed=agents["seed"],
-            split=split, metrics_port=9200,
+            split=split, metrics_port=9200, tasks=agents["tasks"], mode=agents["mode"],
         ))
     done = {"settings": settings, "began": began, "ended": time.time(), "stub": stub,
             "ttft_target_s": target_s, "pins": None if stub else fingerprint(), **meta}
@@ -248,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
             trial(config, engines, out)
         if "runs" in todo:
             runs(config, engines, out, began, args.only)
-        if "proofs" in todo:
+        if "proofs" in todo and config.get("proofs", True):
             proofs.run_all(config, engines, out)
     finally:
         engines.stop()

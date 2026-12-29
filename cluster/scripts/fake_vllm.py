@@ -210,9 +210,11 @@ class Oracle:
     def __init__(self, rate: float) -> None:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         from app.tasks.dataset import load_tasks
+        from app.tasks.larger import load_larger
 
         self.rate = rate
-        self.tasks = load_tasks()
+        # Wide tasks first: their text holds the text of each part.
+        self.tasks = sorted([*load_larger(), *load_tasks()], key=lambda t: -len(t.parts))
 
     def turn(self, messages: list[dict]) -> tuple[str, dict] | None:
         opening = str(messages[1].get("content", "")) if len(messages) > 1 else ""
@@ -220,6 +222,19 @@ class Oracle:
         if task is None:
             return None
         step = sum(m.get("role") == "assistant" for m in messages)
+        parts = task.parts or (task,)
+        if "Call `plan` once" in str(messages[0].get("content", "")):
+            return "plan", {"parts": [{"goal": p.title, "files": list(p.files)} for p in parts]}
+        if "Your part is ONLY this" in opening:
+            goal = opening.rsplit("Your part is ONLY this: ", 1)[1]
+            task = next((p for p in parts if goal.startswith(p.title)), task)
+        elif task.parts:
+            wins = [p for p in parts if random.Random(p.id).random() < self.rate]
+            plan = [("read_file", {"path": f}) for f in task.files]
+            plan += [("replace", {"path": b.file, "old": b.new, "new": b.old})
+                     for p in wins for b in p.breaks]
+            plan += [("run_tests", {}), ("finish", {"answer": "done"})]
+            return plan[min(step, len(plan) - 1)]
         lucky = random.Random(task.id).random() < self.rate
         plan: list[tuple[str, dict]] = [("read_file", {"path": f}) for f in task.files[:2]]
         if task.family == "repo_qa":

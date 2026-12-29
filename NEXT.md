@@ -1,6 +1,6 @@
 # TinyHarness: final plan
 
-**Goal:** close the gaps after the 15 GPU runs. Keep the architecture, the model settings and all 15 results. Do not run the full benchmark again.
+**Goal:** close the gaps after the 15 GPU runs. Keep the architecture, the model settings and all 15 results. Do not run the full benchmark again. A second, separate experiment (section 6) asks which agent work is worth its GPU time.
 
 **Setup:** one RTX A6000 (Lambda, $1.09 per hour), two vLLM 0.36.0 workers, Qwen3-4B-Instruct-2507 in BF16.
 
@@ -13,6 +13,7 @@
 ```
  LAYER 1  APP: TinyHarness coding agents                              [now]
           Agent scheduler: 1 to 5 agents for each task
+          Worth policy: divide the task, never copy it              [local]
                  |                                    ^
                  | requests                           | answers, refusals
                  v                                    |
@@ -130,6 +131,39 @@ One full run took 6 to 7 minutes in the first session. A change of engine settin
 
 **Not planned:** a live overflow server (the code can call one, tested with a stub), KEDA, a prefill/decode split with Mooncake or NIXL (it needs two GPUs), a harness that improves itself, FP8 (this GPU does not support it).
 
+## 6. Second experiment: which agent work is worth it?
+
+**Message:** SwarmServe does not only make a wasteful swarm faster. It finds the agent work that is worth doing, and then serves that work efficiently. This is the goal. It is not a result before the GPU runs show it.
+
+**Why new tasks:** the first 60 tasks are one small job each. More agents could only repeat the same work, and one agent solved as many as a team.
+
+| | First set | Second set |
+|---|---|---|
+| Source lines in the repositories | 1,208 | 10,044 (adds `mistune` and `sqlparse`, BSD-3-Clause) |
+| Tasks | 60, one job each | 32: 12 small, 8 coupled (two files, must not be divided), 12 wide (3 or 4 separate bugs) |
+| Work for each run | A faster run got more tasks | The same 32 tasks, then the run ends |
+
+**The policy (`app/worth.py`):**
+
+1. A question gets one agent.
+2. For code, a manager makes one short call and lists the separate parts. Code checks the list. Parts with a common file become one part. A bad list means one agent.
+3. Each part gets one agent. Nobody gets a copy of the work of another agent. The load decides how many run at the same time.
+4. The first agent to change a file owns it. So the changes always fit together.
+5. An agent that repeats a call three times with the same result stops. A change that breaks a passing test is not used.
+6. A second try needs a visible test that fails, 25% of the time left, and room on the GPU. Background work gets none.
+
+**Runs (`experiments/worth.yaml`):** one agent, fixed swarm of five, and worth policy, twice each, with the gateway controls on. The order is 1-2-3-3-2-1.
+
+    python benchmarks/run_all.py --config experiments/worth.yaml --output results/worth
+
+**The claim holds only if** the worth policy (1) uses fewer tokens for each solved task than the fixed swarm, and (2) solves at least as many tasks as one agent. The report shows both, and compares each task with itself. If one fails, report that.
+
+**Estimated time:** 6 runs of 6 to 10 minutes and a trial of about 15 minutes, so 50 to 75 minutes, or $0.90 to $1.40. This is not in the table of section 4.
+
+**Rehearsal on stub engines (it says nothing about the model):** all six runs finished. The worth policy used fewer tokens for each solved task than the fixed swarm, but more than one agent. A stub does not gain from a short context, so only the GPU can show if a division is worth its extra tokens. The gateway refused some background plans while live latency was over the target. That is the intended rule.
+
+**Limits:** the wide tasks are made from separate bugs, so they show what a good division can give, and not how often real work can be divided. The model has probably seen both libraries in training. With 32 tasks, only a large difference in solved tasks can be significant.
+
 ## Progress
 
 | Part | Status |
@@ -139,6 +173,7 @@ One full run took 6 to 7 minutes in the first session. A change of engine settin
 | 3 | Guardrail counter (first half of C2) and rules script (first half of C7) done, and tested on stub engines. The GPU test is A1. |
 | 4 | Slow worker rule and three comparison policies done, and tested on stub engines. The GPU test is part of A1. The comparison is P1. |
 | 5 to 8 | Not started |
+| Second experiment | Built, and tested on stub engines only. The GPU runs are open. |
 
 Found in Part 3:
 

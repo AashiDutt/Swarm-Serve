@@ -14,7 +14,7 @@ from app.harness.agent import TOOLS, Result, Tools, assemble, use
 from app.tasks.dataset import Task, load_tasks, materialise
 from app.tasks.sandbox import isolation, run_pytest
 from benchmarks import report
-from benchmarks.run_all import load, merged
+from benchmarks.run_all import LATER, load, merged
 from benchmarks.stack import series
 from control.observability import five
 
@@ -180,7 +180,10 @@ def test_the_experiment_file_is_the_agreed_matrix():
     config = load(CONFIG)
     runs = {r["id"]: r for r in config["runs"]}
     assert set(runs) == set(range(1, 16))
-    assert runs[5]["settings"] == runs[6]["settings"] == config["reference"]
+    # The file has no `tasks` or `mode`. Both came later and keep the old values.
+    first = config["reference"] | {"agents": LATER | config["reference"]["agents"]}
+    assert LATER == {"tasks": "first", "mode": "race"}
+    assert runs[5]["settings"] == runs[6]["settings"] == first
     assert runs[3]["settings"] == runs[4]["settings"]
     for i in (7, 8, 9, 10, 11):                   # an ablation changes one thing
         assert sum(len(part) for part in runs[i]["change"].values()) == 1

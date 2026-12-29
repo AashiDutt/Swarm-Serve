@@ -250,12 +250,18 @@ def write(config: dict, out: Path) -> Path:
     text += ["TTFT counts from the first try of a turn, so a refusal and its retry are inside it. "
              "Refused, expired, wrong and unfinished tasks are all in the denominator.", ""]
 
+    if any("arm" in r for r in config["runs"]):
+        from benchmarks import work
+
+        text += work.section(config, {r["id"]: out / folder(r) for r in config["runs"]}, rows)
     groups = config["groups"]
-    pairs = [("All controls against no controls", groups["no-controls"], groups["controls"])]
+    pairs = [("All controls against no controls", groups["no-controls"], groups["controls"])] \
+        if "controls" in groups else []
     pairs += [(f"Run {r['id']}, {r['name']} ({r['proves']})", groups[r["against"]], [r["id"]])
               for r in config["runs"] if r.get("against")]
-    text += ["## Comparisons", "",
-             "Each cell lists every repeat. No significance is claimed: there are at most two.", ""]
+    if pairs:
+        text += ["## Comparisons", "",
+                 "Each cell lists every repeat. No significance is claimed: there are at most two.", ""]
     for title, base, other in pairs:
         text += [f"### {title}", ""]
         body = []

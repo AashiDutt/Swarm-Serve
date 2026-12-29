@@ -1,0 +1,27 @@
+# The second experiment's tasks, by the shape of the work. Written before any
+# GPU run, and never filtered on a result.
+#
+#   small    one bug, one file. One agent is enough.
+#   coupled  one mistake across two files (from the first task set). It must
+#            NOT be divided: half of the change does not help.
+#   wide     separate bugs in separate files. It can be divided.
+
+small: [gamma-01, gamma-03, gamma-05, gamma-06, gamma-07, gamma-08,
+        delta-01, delta-02, delta-03, delta-04, delta-05, delta-06]
+
+coupled: [alpha-mf-03, alpha-mf-04, alpha-mf-05, alpha-mf-06,
+          beta-mf-03, beta-mf-04, beta-mf-05, beta-mf-06]
+
+wide:
+  gamma-wide-1: [gamma-01, gamma-05, gamma-06]
+  gamma-wide-2: [gamma-02, gamma-07, gamma-08]
+  gamma-wide-3: [gamma-01, gamma-02, gamma-03, gamma-04]
+  gamma-wide-4: [gamma-04, gamma-05, gamma-07, gamma-08]
+  delta-wide-1: [delta-01, delta-03, delta-05]
+  delta-wide-2: [delta-04, delta-06, delta-08]
+  delta-wide-3: [delta-01, delta-02, delta-04, delta-07]
+  delta-wide-4: [delta-03, delta-05, delta-06, delta-08]
+  alpha-wide-1: [alpha-bug-02, alpha-bug-03, alpha-bug-07]
+  alpha-wide-2: [alpha-bug-01, alpha-bug-04, alpha-bug-05, alpha-bug-07]
+  beta-wide-1: [beta-bug-01, beta-bug-05, beta-bug-06]
+  beta-wide-2: [beta-bug-02, beta-bug-04, beta-bug-06, beta-bug-07]

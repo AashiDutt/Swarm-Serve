@@ -38,7 +38,7 @@ os.environ["TINYHARNESS_HOME"] = tempfile.mkdtemp(prefix="tinyharness-empty-")
 from tinyharness.subagents import AgentSpec  # noqa: E402
 from tinyharness.tools.base import ToolContext  # noqa: E402
 
-from app.harness.agent import Agent, Result  # noqa: E402
+from app.harness.agent import MAX_STEPS, Agent, Result, failing_tests  # noqa: E402
 from app.harness.policy import SwarmPolicy, WorkItem  # noqa: E402
 from app.harness.swarm import SwarmController  # noqa: E402
 from app.tasks.dataset import Task, grade_qa, load_splits, load_tasks, materialise, write_acceptance  # noqa: E402
@@ -127,6 +127,11 @@ class Outcome:
     patch_applied: bool | None = None
     steps: int = 0
     agent_ends: dict = field(default_factory=dict)
+    #: A wide task has several separate bugs. Every other task has one part.
+    parts_total: int = 1
+    parts_fixed: int = 0
+    #: What the policy decided and why. See app/worth.py.
+    decision: dict = field(default_factory=dict)
 
     @property
     def latency_s(self) -> float | None:
@@ -146,37 +151,55 @@ def grade(task: Task, tree: Path, best: Result | None, work: Path) -> dict:
     if (task.repo_path / "tests").is_dir():
         shutil.copytree(task.repo_path / "tests", tree / "tests",
                         ignore=shutil.ignore_patterns("__pycache__"))
-    if not task.acceptance:
+    if not (task.acceptance or task.parts):
         # A task typed into the UI has no hidden test. Its own suite is all
         # there is to go by, and that cannot show the task was solved.
         passed, _ = run_pytest(tree / "tests", tree)
         return {"outcome": "ungraded", "regression_passed": passed, "patch_applied": True}
-    hidden = write_acceptance(task, work / "hidden")
-    accepted, _ = run_pytest(hidden, tree)
+    fixed = sum(run_pytest(write_acceptance(part, work / "hidden"), tree)[0]
+                for part in task.parts or (task,))
+    accepted = fixed == max(1, len(task.parts))
     regressed, _ = run_pytest(tree / "tests", tree)
     return {
         "outcome": "solved" if accepted and regressed else "wrong",
         "acceptance_passed": accepted, "regression_passed": regressed, "patch_applied": True,
+        "parts_fixed": fixed,
     }
+
+
+def failed_at_start(task: Task, work: Path) -> frozenset[str]:
+    """The tests an agent can see that fail before anyone changes anything."""
+    if task.family == "repo_qa":
+        return frozenset()
+    tree = materialise(task, work / "start")
+    return failing_tests(run_pytest(tree / "tests", tree, every_failure=True)[1])
 
 
 async def run_job(
     job: Job, *, url: str, run_id: str, size: int, client: httpx.AsyncClient,
     record: Callable[[dict], None], clock: Callable[[], float], slo_s: float,
     emit: Callable[[dict], None] = lambda event: None, keep: Path | None = None,
+    seed: int | None = None,
 ) -> Outcome:
     """A swarm's race on one task: the first agent to finish with work ends it."""
     out = Outcome(job.index, job.swarm, job.task.id, job.task.family, job.background, job.due_s,
-                  started_s=clock(), agents=size)
+                  started_s=clock(), agents=size, parts_total=max(1, len(job.task.parts)))
     work = keep or Path(tempfile.mkdtemp(prefix=f"job-{job.index}-"))
     results: dict[int, Result] = {}
     order: list[int] = []
+    # `seed` marks the second experiment. Its tasks show every failing test,
+    # and a wide task gets more turns, whatever the policy.
+    larger = {} if seed is None else {
+        "failed_before": await asyncio.to_thread(failed_at_start, job.task, work),
+        "max_steps": MAX_STEPS * max(1, len(job.task.parts)),
+    }
 
     async def spawn(spec, prompt, ctx, /, *, label, extra_tools, inbox) -> str:
         number = 0 if size == 1 else int(label.split(":", 1)[0].rsplit("-", 1)[1])
         tree = await asyncio.to_thread(materialise, job.task, work / f"agent-{number}")
         agent = Agent(job.task, tree, url, job.swarm, number, run_id, client, record,
-                      clock=clock, background=job.background, emit=emit)
+                      clock=clock, background=job.background, emit=emit,
+                      seed=None if seed is None else seed * 100 + number, **larger)
         result = await agent.run()
         results[number] = result
         out.agent_ends[str(number)] = result.ended
@@ -246,6 +269,16 @@ def schedule(
     return jobs
 
 
+def fixed_list(tasks: list[Task], *, seed: int, background_every: int = 8) -> list[Job]:
+    """Every task once. A free swarm takes the next one, and the run ends when
+    all are done. So each policy gets exactly the same work, which the first
+    experiment did not give: there, a faster run was handed more tasks."""
+    pool = list(tasks)
+    random.Random(seed).shuffle(pool)
+    return [Job(i, -1, t, 0.0, i % background_every == background_every - 1)
+            for i, t in enumerate(pool)]
+
+
 def experiment_tasks(split: str = "") -> list[Task]:
     """All tasks but the pilot ones, which the trial uses to set the load."""
     pilot = set(load_splits()["pilot"])
@@ -259,6 +292,9 @@ class Stats:
         self.lock = threading.Lock()
         self.count: Counter = Counter()
         self.active = 0
+
+    def agents(self, change: int) -> None:
+        self.active += change
 
     def add(self, name: str, n: float = 1, **labels: str) -> None:
         key = name + ("{" + ",".join(f'{k}="{v}"' for k, v in sorted(labels.items())) + "}"
@@ -302,12 +338,20 @@ async def run(
     *, url: str, out: Path, swarms: int = 5, background: int = 1, adaptive: bool = True,
     team: int = AGENTS_PER_SWARM,
     every_s: float = 45.0, arrivals_s: float = 300.0, slo_s: float = 120.0, seed: int = 7,
-    split: str = "", metrics_port: int = 0,
+    split: str = "", metrics_port: int = 0, tasks: str = "first", mode: str = "race",
 ) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     run_id = uuid.uuid4().hex[:8]
-    jobs = schedule(experiment_tasks(split), swarms=swarms, background=background,
-                    every_s=every_s, arrivals_s=arrivals_s, seed=seed)
+    larger = tasks == "larger" and not split
+    if larger:
+        from app.tasks.larger import load_larger
+
+        jobs = fixed_list(load_larger(), seed=seed)
+        arrivals_s = float("inf")
+    else:
+        jobs = schedule(experiment_tasks(split), swarms=swarms, background=background,
+                        every_s=every_s, arrivals_s=arrivals_s, seed=seed)
+    waiting = iter(jobs)
     stats = Stats()
     server = stats.serve(metrics_port) if metrics_port else None
     began = time.monotonic()
@@ -322,15 +366,30 @@ async def run(
             calls.write(json.dumps(row) + "\n")
             calls.flush()
 
+        def finished(result: Outcome) -> None:
+            outcomes.append(result)
+            good = result.outcome == "solved" and result.in_slo
+            stats.add("swarm_tasks_total", outcome="solved_in_slo" if good else result.outcome)
+            done.write(json.dumps(asdict(result)) + "\n")
+            done.flush()
+
         async def swarm(number: int, client: httpx.AsyncClient) -> None:
-            for job in (j for j in jobs if j.swarm == number):
+            for job in waiting if larger else (j for j in jobs if j.swarm == number):
                 await asyncio.sleep(max(0.0, job.due_s - clock()))
                 if clock() >= arrivals_s:
                     break
                 # A swarm works on one task at a time, so the clock of a task
                 # starts when the swarm takes it. Counted from the planned
                 # time, one slow task left the ones behind it 20 of their 120 s.
-                job = replace(job, due_s=clock())
+                job = replace(job, due_s=clock(), swarm=number)
+                if mode == "worth":
+                    from app.worth import run_worth
+
+                    result = await run_worth(job, url=url, run_id=run_id, client=client,
+                                             record=record, clock=clock, slo_s=slo_s, seed=seed,
+                                             active=stats.agents)
+                    finished(result)
+                    continue
                 size = team
                 if adaptive:
                     size = swarm_size(await asyncio.to_thread(read_load, url))
@@ -338,14 +397,10 @@ async def run(
                 try:
                     result = await run_job(job, url=url, run_id=run_id, size=size,
                                            client=client, record=record, clock=clock,
-                                           slo_s=slo_s)
+                                           slo_s=slo_s, seed=seed if larger else None)
                 finally:
                     stats.active -= size
-                outcomes.append(result)
-                good = result.outcome == "solved" and result.in_slo
-                stats.add("swarm_tasks_total", outcome="solved_in_slo" if good else result.outcome)
-                done.write(json.dumps(asdict(result)) + "\n")
-                done.flush()
+                finished(result)
 
         async with httpx.AsyncClient(limits=limits) as client:
             await asyncio.gather(*(swarm(n, client) for n in range(swarms)))
@@ -357,7 +412,8 @@ async def run(
         "run_id": run_id, "jobs": len(outcomes), "solved_in_slo": solved, "duration_s": clock(),
         "swarms": swarms, "background_swarms": background, "adaptive": adaptive,
         "team": team,
-        "task_every_s": every_s, "arrivals_s": arrivals_s, "slo_s": slo_s, "seed": seed,
+        "tasks": tasks, "mode": mode,
+        "task_every_s": every_s, "arrivals_s": None if larger else arrivals_s, "slo_s": slo_s, "seed": seed,
         "split": split or "all but pilot", "sandbox": isolation(),
     }
     (out / "workload.json").write_text(json.dumps(meta, indent=2) + "\n")

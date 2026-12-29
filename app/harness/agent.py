@@ -18,6 +18,7 @@ import asyncio
 import json
 import re
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -36,6 +37,8 @@ OUTPUT_CHARS = 2_500
 #: Refusals worth another try, and how many tries.
 RETRY = {429, 502, 503, 529}
 TRIES = 4
+#: The same call with the same result this many times is an agent that is stuck.
+STUCK = 3
 
 RULES = """You are a coding agent in a small Python repository.
 Work in short steps. Use the tools; do not describe what you would do.
@@ -44,6 +47,9 @@ Work in short steps. Use the tools; do not describe what you would do.
 - After a change, call `run_tests`. If a test fails, read the failure and fix the cause.
 - Call `finish` when the task is done. For a question, put only the answer in `answer`."""
 
+
+#: pytest prints how long it took. That is not a different result.
+_TIME = re.compile(r"in \d+\.\d+s")
 
 NUDGE = "Use a tool. Call `finish` if the task is done."
 
@@ -82,11 +88,38 @@ class ToolFailed(Exception):
     """Something the model should read and recover from."""
 
 
+class Claims:
+    """Who may change which file, when agents share a task. The first agent to
+    change a file owns it, so the changes can always be put together. No plan
+    can know every file at the start, so a plan does not decide this."""
+
+    def __init__(self) -> None:
+        self.owner: dict[str, int] = {}
+        self.refused = 0
+
+    def take(self, path: str, agent: int) -> bool:
+        mine = self.owner.setdefault(path, agent) == agent
+        self.refused += not mine
+        return mine
+
+
+def failing_tests(output: str) -> frozenset[str]:
+    """The names in pytest's summary."""
+    return frozenset(re.findall(r"^(?:FAILED|ERROR) (\S+)", output, re.M))
+
+
 class Tools:
     """The six tools, confined to one work tree."""
 
-    def __init__(self, tree: Path) -> None:
+    def __init__(
+        self, tree: Path, *, failed_before: frozenset[str] | None = None,
+        claims: Claims | None = None, agent: int = 0,
+    ) -> None:
         self.tree = Path(tree).resolve()
+        self.claims, self.agent = claims, agent
+        #: The tests that failed before anyone changed anything. With it,
+        #: `run_tests` shows every failure and what the change did to them.
+        self.failed_before = failed_before
         self.edits = 0
         self.tests_passed = False
         self.answer: str | None = None
@@ -139,6 +172,9 @@ class Tools:
         return self._write(self._path(path, write=True), content)
 
     def _write(self, file: Path, text: str) -> str:
+        name = str(file.relative_to(self.tree))
+        if self.claims and not self.claims.take(name, self.agent):
+            raise ToolFailed(f"another agent is changing {name} for its own part. Leave that file.")
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text, encoding="utf-8")
         self.edits += 1
@@ -146,9 +182,19 @@ class Tools:
         return "changed"
 
     def run_tests(self) -> str:
-        ok, out = run_pytest(self.tree / "tests", self.tree)
+        every = self.failed_before is not None
+        ok, out = run_pytest(self.tree / "tests", self.tree, every_failure=every)
         self.tests_passed = ok
-        return out[-OUTPUT_CHARS:]
+        if not every or ok:
+            return out[-OUTPUT_CHARS:]
+        now = failing_tests(out)
+        head = [
+            f"{label}: {', '.join(sorted(names)) or 'none'}" for label, names in (
+                ("Repaired by your change", self.failed_before - now),
+                ("Broken by your change", now - self.failed_before),
+                ("Failed before and still fail", now & self.failed_before))
+        ]
+        return "\n".join(head) + "\n\n" + out[-(OUTPUT_CHARS - 600):]
 
     def finish(self, answer: str) -> str:
         self.answer = answer
@@ -184,6 +230,7 @@ class Call:
     #: The reply was a well-formed call of a real tool with its arguments.
     parse_ok: bool | None = None
     needs_human: bool = False
+    role: str = "coder"
 
 
 @dataclass
@@ -193,7 +240,7 @@ class Result:
     steps: int = 0
     tests_passed: bool = False
     answer: str | None = None
-    #: finish | steps | refused | cancelled | error
+    #: finish | steps | stuck | refused | cancelled | error
     ended: str = "steps"
     tokens: int = 0
 
@@ -218,6 +265,16 @@ class Agent:
     timeout_s: float = 60.0
     emit: Callable[[dict], None] = lambda event: None
     messages: list[dict] = field(default_factory=list)
+    #: The last line of the opening message, when it is not the race's.
+    note: str = ""
+    max_steps: int = MAX_STEPS
+    #: Sampling seed. The agent's number when not given.
+    seed: int | None = None
+    failed_before: frozenset[str] | None = None
+    claims: Claims | None = None
+    stop_when_stuck: bool = False
+    role = "coder"
+    required = REQUIRED
 
     @property
     def name(self) -> str:
@@ -231,16 +288,19 @@ class Agent:
             {"role": "system", "content": f"Run {self.run_id}.\n{RULES}"},
             {"role": "user", "content": (
                 f"{kind}: {self.task.prompt}\n\nFiles:\n" + "\n".join(file_list(self.tree)[:150])
-                + f"\n\nYou are agent {self.number}. Others work on the same task alone."
+                + "\n\n" + (self.note or f"You are agent {self.number}. "
+                            "Others work on the same task alone.")
             )},
         ]
 
     async def run(self) -> Result:
-        tools = Tools(self.tree)
+        tools = Tools(self.tree, failed_before=self.failed_before, claims=self.claims,
+                      agent=self.number)
         result = Result(self.number)
+        seen: Counter = Counter()
         self.messages = self.opening()
         try:
-            for step in range(MAX_STEPS):
+            for step in range(self.max_steps):
                 message = await self._ask(step)
                 if message is None:
                     result.ended = "refused"
@@ -258,8 +318,12 @@ class Agent:
                                "arguments": fn["arguments"][:400], "output": output[:800]})
                     self.messages.append({"role": "tool", "tool_call_id": call["id"],
                                           "content": output})
+                    seen[fn["name"], fn["arguments"], _TIME.sub("", output)] += 1
                 if tools.answer is not None:
                     result.ended = "finish"
+                    break
+                if self.stop_when_stuck and max(seen.values(), default=0) >= STUCK:
+                    result.ended = "stuck"
                     break
         except asyncio.CancelledError:
             result.ended = "cancelled"
@@ -300,6 +364,7 @@ class Agent:
             request_id=f"{self.name}-t{step}-{attempt}", swarm=self.swarm, agent=self.number,
             task_id=self.task.id, index=step, workload=self.task.family,
             background=self.background, sent_s=round(self.clock(), 4), attempt=attempt,
+            role=self.role,
         )
         self.emit({"kind": "request", "agent": self.number, "state": "sent", "step": step})
         started = time.monotonic()
@@ -349,7 +414,7 @@ class Agent:
                 call.tpot_s = (last - call.ttft_s) / (call.output_tokens - 1)
             message = None
             if call.status == 200:
-                message, call.parse_ok = assemble("".join(text), pieces)
+                message, call.parse_ok = assemble("".join(text), pieces, self.required)
             self.record(asdict(call))
             self.emit({"kind": "request", "agent": self.number, "step": step,
                        "state": "served" if call.status == 200 else (call.reason or "failed"),
@@ -368,7 +433,7 @@ class Agent:
             "max_tokens": MAX_TOKENS,
             # The pinned sampling. The seed is the agent's number, or five
             # agents on one task would write the same answer five times.
-            "temperature": 0.2, "top_p": 0.9, "seed": self.number,
+            "temperature": 0.2, "top_p": 0.9, "seed": self.number if self.seed is None else self.seed,
             "messages": self.messages,
             "tools": TOOLS,
             # After a turn with no tool call, make the engine produce one. The
@@ -380,11 +445,13 @@ class Agent:
     def _headers(self) -> dict[str, str]:
         return {
             "X-Session-ID": f"{self.run_id}-s{self.swarm}", "X-Agent-ID": self.name,
-            "X-Agent-Role": "coder", "X-Task": self.task.family,
+            "X-Agent-Role": self.role, "X-Task": self.task.family,
         }
 
 
-def assemble(text: str, pieces: list[dict]) -> tuple[dict, bool]:
+def assemble(
+    text: str, pieces: list[dict], required: dict[str, list[str]] | None = None,
+) -> tuple[dict, bool]:
     """The assistant message, and whether it is a usable tool call."""
     calls: dict[int, dict] = {}
     for piece in pieces:
@@ -399,7 +466,7 @@ def assemble(text: str, pieces: list[dict]) -> tuple[dict, bool]:
     if not calls:
         return message, False
     ordered = [calls[i] for i in sorted(calls)]
-    ok = all(_arguments(c["function"]["name"], c["function"]["arguments"])[1] is None
+    ok = all(_arguments(c["function"]["name"], c["function"]["arguments"], required)[1] is None
              for c in ordered)
     for call in ordered:
         try:
@@ -412,16 +479,19 @@ def assemble(text: str, pieces: list[dict]) -> tuple[dict, bool]:
     return message, ok
 
 
-def _arguments(name: str, raw: str) -> tuple[dict, str | None]:
-    if name not in REQUIRED:
-        return {}, f"no tool {name!r}; have {', '.join(REQUIRED)}"
+def _arguments(
+    name: str, raw: str, required: dict[str, list[str]] | None = None,
+) -> tuple[dict, str | None]:
+    required = required or REQUIRED
+    if name not in required:
+        return {}, f"no tool {name!r}; have {', '.join(required)}"
     try:
         args = json.loads(raw or "{}")
     except json.JSONDecodeError:
         return {}, "the arguments were not valid JSON"
     if not isinstance(args, dict):
         return {}, "the arguments must be an object"
-    missing = [k for k in REQUIRED[name] if k not in args]
+    missing = [k for k in required[name] if k not in args]
     return args, f"missing arguments: {', '.join(missing)}" if missing else None
 
 

@@ -1,0 +1,352 @@
+# One wrong line each, in two real libraries (app/repos/gamma and delta).
+# The prompts give the symptom and never the file: finding it is the work.
+# A part is a small task alone, and one piece of a wide task in tasks.yaml.
+
+- id: gamma-01
+  repo: gamma
+  title: table column alignment
+  files: [mistune/plugins/table.py]
+  prompt: >
+    With the table plugin, a column that is marked left-aligned with ":---" is
+    rendered as centered. Only ":---:" means center.
+  breaks:
+    - file: mistune/plugins/table.py
+      old: 'ALIGN_CENTER = re.compile(r"^ *:-+: *$")'
+      new: 'ALIGN_CENTER = re.compile(r"^ *:-+:? *$")'
+  acceptance: |
+    import mistune
+
+    def _html(rule):
+        return mistune.create_markdown(plugins=["table"])(f"| a | b |\n|{rule}|---|\n| 1 | 2 |\n")
+
+    def test_left():
+        assert "text-align:left" in _html(":--") and "center" not in _html(":--")
+
+    def test_center_and_right():
+        assert "text-align:center" in _html(":-:")
+        assert "text-align:right" in _html("--:")
+
+- id: gamma-02
+  repo: gamma
+  title: footnote numbers
+  files: [mistune/plugins/footnotes.py]
+  prompt: >
+    With the footnotes plugin, a footnote that is used a second time gets the
+    wrong number. In "a[^x] b[^y] c[^x]" the last reference must show 1, the
+    number of x, and it shows 2.
+  breaks:
+    - file: mistune/plugins/footnotes.py
+      old: '"attrs": {"index": notes.index(key) + 1}})'
+      new: '"attrs": {"index": len(notes)}})'
+  acceptance: |
+    import re
+    import mistune
+
+    def test_a_repeated_reference_keeps_its_number():
+        md = mistune.create_markdown(plugins=["footnotes"])
+        html = md("a[^p] b[^q] c[^r] d[^p] e[^q]\n\n[^p]: one\n[^q]: two\n[^r]: three\n")
+        assert re.findall(r'href="#fn-(\d+)"', html) == ["1", "2", "3", "1", "2"]
+
+- id: gamma-03
+  repo: gamma
+  title: checked task items
+  files: [mistune/plugins/task_lists.py]
+  prompt: >
+    With the task_lists plugin, "- [X] done" with a capital X is rendered as an
+    unchecked item. Both "[x]" and "[X]" mean checked.
+  breaks:
+    - file: mistune/plugins/task_lists.py
+      old: 'tok["attrs"] = {"checked": mark != "[ ]"}'
+      new: 'tok["attrs"] = {"checked": mark == "[x]"}'
+  acceptance: |
+    import mistune
+
+    def test_marks():
+        md = mistune.create_markdown(plugins=["task_lists"])
+        assert md("- [X] a\n- [x] b\n- [ ] c\n").count("checked/>") == 2
+        assert "checked/>" not in md("- [ ] c\n")
+
+- id: gamma-04
+  repo: gamma
+  title: paragraphs in definition lists
+  files: [mistune/plugins/def_list.py]
+  prompt: >
+    With the def_list plugin, a tight definition list (no blank line before
+    the ":") now has a <p> inside each <dd>. A tight item must be plain text,
+    and a loose item (blank line before the ":") must have the <p>.
+  breaks:
+    - file: mistune/plugins/def_list.py
+      old: 'if not loose and len(tokens) == 1'
+      new: 'if loose and len(tokens) == 1'
+  acceptance: |
+    import mistune
+
+    def test_tight_and_loose():
+        md = mistune.create_markdown(plugins=["def_list"])
+        assert "<dd>text</dd>" in md("Term\n: text\n")
+        assert "<dd><p>text</p>\n</dd>" in md("Term\n\n: text\n")
+
+- id: gamma-05
+  repo: gamma
+  title: link labels ignore case
+  files: [mistune/util.py]
+  prompt: >
+    Reference links have become case-sensitive. "[Docs][HOME]" with the
+    definition "[home]: /start" must be a link to /start, and it stays plain
+    text.
+  breaks:
+    - file: mistune/util.py
+      old: '    return key.lower().upper()'
+      new: '    return key'
+  acceptance: |
+    import mistune
+
+    def test_case_is_ignored():
+        assert 'href="/s"' in mistune.html("[a][ReF]\n\n[rEf]: /s\n")
+
+    def test_spaces_are_still_joined():
+        assert 'href="/s"' in mistune.html("[a][my  ref]\n\n[MY ref]: /s\n")
+
+- id: gamma-06
+  repo: gamma
+  title: harmful links
+  files: [mistune/renderers/html.py]
+  prompt: >
+    This is a security bug. The HTML output replaces a "javascript:" link with
+    "#harmful-link", but "JavaScript:alert(1)" with capital letters passes
+    through unchanged. The check must ignore case.
+  breaks:
+    - file: mistune/renderers/html.py
+      old: '        _url = url.lower()'
+      new: '        _url = url'
+  acceptance: |
+    import mistune
+
+    def test_any_case_is_blocked():
+        for word in ("javascript", "JAVASCRIPT", "jAvAsCrIpT", "VBScript"):
+            assert "#harmful-link" in mistune.html(f"[a]({word}:alert)")
+
+    def test_a_normal_link_keeps_its_case():
+        assert 'href="https://A.example/B"' in mistune.html("[a](https://A.example/B)")
+
+- id: gamma-07
+  repo: gamma
+  title: code fences in Markdown output
+  files: [mistune/renderers/markdown.py]
+  prompt: >
+    MarkdownRenderer writes an indented code block as a fenced one, and the
+    result can be broken. When the code itself contains both a ``` line and a
+    ~~~ line, the outer fence must be longer than the longest run of backticks
+    inside. It now has the same length, so the block ends too early.
+  breaks:
+    - file: mistune/renderers/markdown.py
+      old: 'return "`" * (max(ticks) + 1)'
+      new: 'return "`" * max(ticks)'
+  acceptance: |
+    import mistune
+    from mistune.renderers.markdown import MarkdownRenderer
+
+    def test_the_outer_fence_is_longer():
+        md = mistune.create_markdown(renderer=MarkdownRenderer())
+        out = md("    ````\n    x\n    ````\n    ~~~\n    y\n    ~~~\n")
+        assert out.startswith("`````\n````\n")
+        assert mistune.html(out).count("<pre>") == 1
+
+- id: gamma-08
+  repo: gamma
+  title: the deepest heading in the contents
+  files: [mistune/toc.py]
+  prompt: >
+    add_toc_hook(md, min_level, max_level) leaves headings of level max_level
+    out of the table of contents. Both limits are inclusive.
+  breaks:
+    - file: mistune/toc.py
+      old: 'if min_level <= level <= max_level:'
+      new: 'if min_level <= level < max_level:'
+  acceptance: |
+    import mistune
+    from mistune.toc import add_toc_hook
+
+    def test_both_limits_are_inclusive():
+        md = mistune.create_markdown()
+        add_toc_hook(md, 2, 4)
+        _, state = md.parse("# a\n\n## b\n\n### c\n\n#### d\n\n##### e\n")
+        assert [item[2] for item in state.env["toc_items"]] == ["b", "c", "d"]
+
+- id: delta-01
+  repo: delta
+  title: runs of spaces
+  files: [sqlparse/filters/others.py]
+  prompt: >
+    sqlparse.format(sql, strip_whitespace=True) keeps a run of spaces inside a
+    statement. "select   a  from t" must become "select a from t", with one
+    space between two words.
+  breaks:
+    - file: sqlparse/filters/others.py
+      old: "token.value = '' if last_was_ws or is_first_char else ' '"
+      new: "token.value = '' if is_first_char else ' '"
+  acceptance: |
+    import sqlparse
+
+    def _strip(text):
+        return sqlparse.format(text, strip_whitespace=True)
+
+    def test_one_space_between_words():
+        assert _strip("select    x,  y   from   u") == "select x, y from u"
+        assert _strip("  select x\n\n from u") == "select x from u"
+
+    def test_strings_are_not_touched():
+        assert _strip("select 'a   b'") == "select 'a   b'"
+
+- id: delta-02
+  repo: delta
+  title: strings at the length limit
+  files: [sqlparse/filters/tokens.py]
+  prompt: >
+    sqlparse.format(sql, truncate_strings=N) also cuts a string of exactly N
+    characters. Only a longer string must be truncated.
+  breaks:
+    - file: sqlparse/filters/tokens.py
+      old: 'if len(inner) > self.width:'
+      new: 'if len(inner) >= self.width:'
+  acceptance: |
+    import sqlparse
+
+    def test_the_limit_is_allowed():
+        assert sqlparse.format("select 'abcd'", truncate_strings=4) == "select 'abcd'"
+        assert sqlparse.format("select 'abcde'", truncate_strings=4) == "select 'abcd[...]'"
+        assert sqlparse.format("select 'abc'", truncate_strings=4) == "select 'abc'"
+
+- id: delta-03
+  repo: delta
+  title: names in backticks
+  files: [sqlparse/utils.py]
+  prompt: >
+    get_real_name() and get_name() of an identifier in MySQL backticks, such
+    as `users`, return the name with the backticks. They must remove them, as
+    they do for double quotes.
+  breaks:
+    - file: sqlparse/utils.py
+      old: "if val[0] in ('\"', \"'\", '`') and val[0] == val[-1]:"
+      new: "if val[0] in ('\"', \"'\") and val[0] == val[-1]:"
+  acceptance: |
+    import sqlparse
+    from sqlparse.utils import remove_quotes
+
+    def test_backticks_are_quotes():
+        name = sqlparse.parse("`orders`")[0].tokens[0]
+        assert name.get_real_name() == "orders"
+        assert remove_quotes("`a`") == "a"
+
+    def test_other_quotes_still_work():
+        assert remove_quotes('"a"') == "a" and remove_quotes("'a'") == "a"
+        assert remove_quotes("a`") == "a`"
+
+- id: delta-04
+  repo: delta
+  title: GO with a count
+  files: [sqlparse/engine/statement_splitter.py]
+  prompt: >
+    sqlparse.split does not split after "GO 2" any more, only after a plain
+    "GO". In T-SQL a batch separator can have a count, and both forms end a
+    statement.
+  breaks:
+    - file: sqlparse/engine/statement_splitter.py
+      old: "value.split()[0] == 'GO'"
+      new: "value == 'GO'"
+  acceptance: |
+    import sqlparse
+
+    def test_go_with_a_count():
+        assert sqlparse.split("select 1\nGO 5\nselect 2") == ["select 1\nGO 5", "select 2"]
+
+    def test_go_alone():
+        assert sqlparse.split("select 1\nGO\nselect 2") == ["select 1\nGO", "select 2"]
+
+- id: delta-05
+  repo: delta
+  title: the sort order is upper case
+  files: [sqlparse/sql.py]
+  prompt: >
+    Identifier.get_ordering() returns the text as written, for example "desc".
+    It must return the order in upper case, "DESC", whatever the query uses.
+  breaks:
+    - file: sqlparse/sql.py
+      old: 'return ordering.normalized if ordering else None'
+      new: 'return ordering.value if ordering else None'
+  acceptance: |
+    import sqlparse
+
+    def _order(text):
+        return sqlparse.parse(text)[0].tokens[0].get_ordering()
+
+    def test_upper_case():
+        assert _order("a desc") == "DESC" and _order("a Asc") == "ASC"
+        assert _order("a.b") is None
+
+- id: delta-06
+  repo: delta
+  title: quotes in Python output
+  files: [sqlparse/filters/output.py]
+  prompt: >
+    sqlparse.format(sql, output_format="python") writes a single quote inside
+    the SQL as two quotes. The result is Python code, so the quote must be
+    escaped with a backslash.
+  breaks:
+    - file: sqlparse/filters/output.py
+      old: "token.value = token.value.replace(\"'\", \"\\\\'\")"
+      new: "token.value = token.value.replace(\"'\", \"''\")"
+  acceptance: |
+    import sqlparse
+
+    def test_the_output_is_the_same_sql():
+        for text in ("select 'x'", "select 'it', 'b' from t"):
+            scope = {}
+            exec(sqlparse.format(text, output_format="python"), scope)
+            assert scope["sql"] == text
+
+- id: delta-07
+  repo: delta
+  title: comma-first columns
+  files: [sqlparse/filters/reindent.py]
+  prompt: >
+    With sqlparse.format(sql, reindent=True, comma_first=True) the columns are
+    not in one line below each other. The comma must stand two characters to
+    the left, so that "b" is exactly below "a" in "select a, b".
+  breaks:
+    - file: sqlparse/filters/reindent.py
+      old: '                            adjust = -2'
+      new: '                            adjust = 0'
+  acceptance: |
+    import sqlparse
+
+    def test_the_names_line_up():
+        out = sqlparse.format("select aa, bb, cc from t", reindent=True, comma_first=True)
+        lines = out.splitlines()
+        assert lines[1].strip() == ", bb"
+        assert lines[0].index("aa") == lines[1].index("bb") == lines[2].index("cc")
+
+- id: delta-08
+  repo: delta
+  title: the smallest string limit
+  files: [sqlparse/formatter.py]
+  prompt: >
+    sqlparse.format refuses small values of truncate_strings, such as 5, with
+    SQLParseError. Every value above 1 is valid; only 1 and less must be
+    refused.
+  breaks:
+    - file: sqlparse/formatter.py
+      old: 'if truncate_strings <= 1:'
+      new: 'if truncate_strings <= 10:'
+  acceptance: |
+    import pytest
+    import sqlparse
+    from sqlparse.exceptions import SQLParseError
+
+    def test_small_values():
+        for n in (2, 3, 10):
+            assert sqlparse.format("select 1", truncate_strings=n) == "select 1"
+
+    def test_one_is_refused():
+        with pytest.raises(SQLParseError):
+            sqlparse.format("select 1", truncate_strings=1)

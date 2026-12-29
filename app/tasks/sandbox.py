@@ -71,8 +71,11 @@ def isolation() -> str:
     return _wrapper()[0]
 
 
-def run_pytest(target: Path, worktree: Path, timeout_s: float = TIMEOUT_S) -> tuple[bool, str]:
-    """(passed, the last lines of output)."""
+def run_pytest(
+    target: Path, worktree: Path, timeout_s: float = TIMEOUT_S, *, every_failure: bool = False,
+) -> tuple[bool, str]:
+    """(passed, the last lines of output). Stops at the first failure, unless
+    `every_failure`."""
     worktree = Path(worktree).resolve()
     prefix = [p.format(tree=worktree) for p in _wrapper()[1]]
     env = {
@@ -86,7 +89,7 @@ def run_pytest(target: Path, worktree: Path, timeout_s: float = TIMEOUT_S) -> tu
     command = [
         *prefix, *inner, "/usr/bin/env", "-i", *(f"{k}={v}" for k, v in env.items()),
         sys.executable, "-m", "pytest", str(Path(target).resolve()),
-        "-q", "-x", "--tb=short", "--no-header", "-p", "no:cacheprovider",
+        "-q", *([] if every_failure else ["-x"]), "--tb=short", "--no-header", "-p", "no:cacheprovider",
         "--rootdir", str(worktree),
     ]
     proc = subprocess.Popen(
