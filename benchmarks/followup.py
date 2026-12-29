@@ -18,6 +18,7 @@ import json
 import signal
 import statistics
 import time
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -154,7 +155,7 @@ async def order(cases: int) -> list[dict]:
     out = []
     async with httpx.AsyncClient(timeout=120) as client:
         for name, (one, two) in pairs.items():
-            won = []
+            won, refused = [], []
             for _ in range(cases):
                 zero = time.monotonic()
                 busy = asyncio.create_task(send(client, GATEWAY, {
@@ -171,8 +172,9 @@ async def order(cases: int) -> list[dict]:
                 await busy
                 began = [r["at"] + r["ttft_s"] if r["ttft_s"] is not None else None for r in rows]
                 won.append(None if None in began else 1 if began[0] < began[1] else 2)
-            out.append({"case": name, "started_first": won})
-            print(f"   {name}: started first {won}", flush=True)
+                refused += [r["reason"] for r in rows if r["reason"]]
+            out.append({"case": name, "started_first": won, "refused": refused})
+            print(f"   {name}: started first {won}{f', refused {refused}' if refused else ''}", flush=True)
     return out
 
 
@@ -202,15 +204,19 @@ def restarts(engines: Engines, count: int) -> dict:
             "median_same_prompt_again_s": middle([r["same_prompt_again_s"] for r in rows])}
 
 
-def a5(engines: Engines, out: Path, env: dict, stub: bool) -> dict:
+def a5(engines: Engines, out: Path, env: dict, stub: bool, warm_up: bool = True) -> dict:
     engines.use(SMALL)
+    # No latency target: the live requests wait here on purpose. After 30 of
+    # them the gateway would refuse the background request, and not queue it.
+    env = {**env, "ORCH_TTFT_TARGET_S": "0"}
     result: dict = {"order": {}}
     for discipline in ("priority", "fifo"):
         print(f"   queue: {discipline}")
         with Gateway(out / discipline, engines.urls[:1], OPTIONS | {"queue": discipline},
                      **{**env, "ORCH_SEATS": "1"}):
             result["order"][discipline] = asyncio.run(order(1 if stub else 5))
-    result["warm_up"] = restarts(engines, 2 if stub else 10)
+    if warm_up:
+        result["warm_up"] = restarts(engines, 2 if stub else 10)
     return result
 
 
@@ -305,7 +311,8 @@ def report(out: Path, stub: bool) -> None:
         text += table(["Case", "Priority queue", "First come, first served"],
                       [[a["case"], str(a["started_first"]), str(b["started_first"])]
                        for a, b in zip(r["order"]["priority"], r["order"]["fifo"])])
-        w = r["warm_up"]
+        if not (w := r.get("warm_up")):
+            w = {"restarts": [], "median_ttft_s": [None] * 5, "median_same_prompt_again_s": None}
         text += ["## A5. After a restart", "", f"Medians of {len(w['restarts'])} restarts. Each request has "
                  "a new prompt of 2,000 words, except the last column.", ""]
         text += table(["Request 1 s", "2 s", "3 s", "4 s", "5 s", "The same prompt again s"],
@@ -320,12 +327,15 @@ def report(out: Path, stub: bool) -> None:
 
 
 def main() -> int:
-    parts = {"a3": a3, "a5": a5, "a7": a7}
+    parts: dict = {"a3": a3, "a5": a5, "a7": a7}
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output", default="results/followup")
     parser.add_argument("--stub", action="store_true")
     parser.add_argument("--only", choices=tuple(parts), nargs="*")
+    parser.add_argument("--no-restarts", action="store_true", help="a5: the queue order alone")
     args = parser.parse_args()
+    if args.no_restarts:
+        parts["a5"] = partial(a5, warm_up=False)
     out, env = prepare(args.output, args.stub, ("normal", "constrained"))
     env |= {"ORCH_TTFT_TARGET_S": str(TARGET_S), **calibrated(args.stub)}
     engines, failed = Engines(out / "logs", stub=args.stub), 0
