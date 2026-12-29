@@ -9,7 +9,7 @@ import urllib.request
 from typing import Any
 
 from control.router.kvbus import KVBus
-from control.gateway.signals import ReplicaSample
+from control.gateway.signals import STALE_S, ReplicaSample
 from control.gateway.types import (
     KV_SATURATION,
     Cancelled,
@@ -312,6 +312,7 @@ class VLLMWorker:
         self.healthy = True
         self.saturating = False
         self.kv_capacity = 0
+        self._skip_until = 0.0
 
     def enqueue(self, req: Request, phase: str = "both") -> dict | None:
         """Run one phase of a request on this engine.
@@ -512,11 +513,18 @@ class VLLMWorker:
             snap = _snapshot_from_sample(cached, store.prefix_map(self.id), self.saturating)
             self._last = snap
             return snap
+        if now < self._skip_until:
+            return Snapshot(pod_id=self.id, age_s=0.0, healthy=False, saturating=self.saturating)
         try:
             raw = self._get("/metrics", timeout_s=3.0)
         except urllib.error.HTTPError:
             return Snapshot(pod_id=self.id, age_s=0.0, healthy=self.healthy, saturating=self.saturating)
         except (urllib.error.URLError, TimeoutError, OSError):
+            if time.time() - now > 1.0:
+                # A frozen engine takes the whole timeout, and every caller
+                # and our own /metrics would pay it again. A dead one refuses
+                # at once, so a restart is still noticed immediately.
+                self._skip_until = time.time() + STALE_S
             return Snapshot(pod_id=self.id, age_s=0.0, healthy=False, saturating=self.saturating)
         sample = _sample_from_parsed(self.id, parse_vllm_metrics(raw), now)
         store.put_replica(sample)

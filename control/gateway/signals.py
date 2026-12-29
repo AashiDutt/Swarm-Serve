@@ -99,6 +99,9 @@ class ReplicaSample:
     # instead, which is what a straggler shows up in.
     prev_ttft_sum: float = 0.0
     prev_ttft_count: float = 0.0
+    # The same for the time requests waited inside the engine.
+    prev_queue_time_sum: float = 0.0
+    prev_queue_time_count: float = 0.0
 
     @property
     def interval_ttft_s(self) -> float | None:
@@ -127,12 +130,16 @@ class ReplicaSample:
         stored sample can see an interval without holding history itself.
         """
         if previous is None:
-            return self
+            # A gateway that starts beside a running engine. What the engine
+            # did before is history, and must not be read as the present.
+            previous = self
         if previous.ttft_count > self.ttft_count:
             # Counters went backwards: the engine restarted. Start again.
             return self
         self.prev_ttft_sum = previous.ttft_sum
         self.prev_ttft_count = previous.ttft_count
+        self.prev_queue_time_sum = previous.queue_time_sum
+        self.prev_queue_time_count = previous.queue_time_count
         return self
 
     def to_dict(self) -> dict:
@@ -157,6 +164,8 @@ class ReplicaSample:
             "started_at": self.started_at,
             "prev_ttft_sum": self.prev_ttft_sum,
             "prev_ttft_count": self.prev_ttft_count,
+            "prev_queue_time_sum": self.prev_queue_time_sum,
+            "prev_queue_time_count": self.prev_queue_time_count,
         }
 
     @classmethod
@@ -189,6 +198,8 @@ class ReplicaSample:
             ),
             prev_ttft_sum=float(raw.get("prev_ttft_sum") or 0),
             prev_ttft_count=float(raw.get("prev_ttft_count") or 0),
+            prev_queue_time_sum=float(raw.get("prev_queue_time_sum") or 0),
+            prev_queue_time_count=float(raw.get("prev_queue_time_count") or 0),
         )
 
 
@@ -241,9 +252,18 @@ class Fleet:
 
     @property
     def queue_wait_s(self) -> float:
-        count = sum(r.queue_time_count for r in self.replicas)
-        if count > 0:
-            return sum(r.queue_time_sum for r in self.replicas) / count
+        """The wait inside the engines, for a request that arrives now.
+
+        It used to be the engines' average since they started. One bad
+        overload kept that high, every call was then refused for its deadline,
+        and refused calls add nothing that could bring the average down.
+        """
+        if self.waiting_total <= 0:
+            return 0.0
+        count = sum(r.queue_time_count - r.prev_queue_time_count for r in self.replicas)
+        total = sum(r.queue_time_sum - r.prev_queue_time_sum for r in self.replicas)
+        if count > 0 and total >= 0:
+            return total / count
         return self.waiting_total * QUEUE_WAIT_PER_REQUEST
 
     @property

@@ -110,6 +110,15 @@
             "type": "prometheus",
             "uid": "prometheus"
           }
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (reason) (rate(orch_guard_refused_total[30s]))",
+          "legendFormat": "guardrail {{reason}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
         }
       ]
     },

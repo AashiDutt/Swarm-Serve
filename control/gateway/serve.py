@@ -340,8 +340,9 @@ class Handler(BaseHTTPRequestHandler):
         refused = dict(payload)
         status, payload = prepare_chat(payload)
         if status != 200:
+            reason = (payload.get("error") or {}).get("type")
+            METRICS.inc_guard_refused(str(reason))
             if (log := getattr(self.gateway, "join_log", None)) is not None:
-                reason = (payload.get("error") or {}).get("type")
                 log.record(
                     _guard_subject(refused, self.headers),
                     status=status,

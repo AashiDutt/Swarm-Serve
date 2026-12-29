@@ -100,3 +100,13 @@ def test_app_edge_has_no_openai_account_or_litellm() -> None:
         assert "from gateway" not in src
         assert "import gateway" not in src
         assert "orch_" not in src
+
+
+def test_guardrail_refusals_are_counted_apart_from_admission() -> None:
+    from control.gateway.metrics import Metrics
+
+    metrics = Metrics()
+    metrics.inc_guard_refused("empty_prompt")
+    page = metrics.render()
+    assert 'orch_guard_refused_total{reason="empty_prompt"} 1' in page
+    assert "orch_requests_total 0" in page

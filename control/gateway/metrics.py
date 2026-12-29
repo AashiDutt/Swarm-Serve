@@ -175,6 +175,7 @@ class Metrics:
     def __init__(self) -> None:
         self.requests_total = 0
         self.shed_total: dict[tuple[str, int], int] = defaultdict(int)
+        self.guard_refused_total: dict[str, int] = defaultdict(int)
         self.pick_total = 0
         self.pick_unknown_snapshot_total = 0
         self.sticky_total = 0
@@ -256,6 +257,9 @@ class Metrics:
         if reason not in SHED_REASONS:
             reason = "no_eligible_pod"
         self.shed_total[(reason, int(code))] += 1
+
+    def inc_guard_refused(self, reason: str) -> None:
+        self.guard_refused_total[reason] += 1
 
     def inc_pick(self) -> None:
         self.pick_total += 1
@@ -479,6 +483,10 @@ class Metrics:
             lines.append('orch_shed_total{reason="no_eligible_pod",code="503"} 0')
         for (reason, code), n in sorted(self.shed_total.items()):
             lines.append(f'orch_shed_total{{reason="{reason}",code="{code}"}} {n}')
+        lines += ["# HELP orch_guard_refused_total Refused before admission. Not in orch_requests_total",
+                  "# TYPE orch_guard_refused_total counter"]
+        for reason, n in sorted(self.guard_refused_total.items()):
+            lines.append(f'orch_guard_refused_total{{reason="{reason}"}} {n}')
         lines += [
             "# TYPE orch_pick_total counter",
             f"orch_pick_total {self.pick_total}",

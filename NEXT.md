@@ -83,6 +83,8 @@ Test all changes with the stub engines first.
 | A7 | Restart a worker, with and without slow start | p95 and p99 TTFT, errors | 15 min |
 | - | Copy the results to the Mac | All files are there | 15 min |
 
+Run A1 with `python -m benchmarks.rules --output results/rules`. It needs the engine ports free. It passed on stub engines, and it has not run on the GPU.
+
 **Session B: HAMi, after A in the same rental**
 
 Use an unequal load: a heavy swarm on one worker, one live user on the other. Keep the KV pool the same in all cases.
@@ -127,3 +129,20 @@ One full run took 6 to 7 minutes in the first session. A change of engine settin
 7. Report null results and failures. Never invent a number, and never claim a planned feature as built.
 
 **Not planned:** KEDA, a prefill/decode split with Mooncake or NIXL (it needs two GPUs), a harness that improves itself, FP8 (this GPU does not support it).
+
+## Progress
+
+| Part | Status |
+|---|---|
+| 1 | Done. The memory values are those of the rented card. |
+| 2 | Overflow code done (C5), and tested with a stub remote server. The live Modal test is A6. |
+| 3 | Guardrail counter and rules script done, and tested on stub engines. The GPU test is A1. |
+| 4 to 8 | Not started |
+
+Found in Part 3:
+
+- Fixed: after a bad overload, the wait estimate stayed high and every call was refused with `deadline_unmeetable`. The 15 runs had no such refusal.
+- Fixed: a new gateway read the old TTFT history of an engine as current, and could refuse with `p99_spread`.
+- Fixed: a frozen worker made every call and `/metrics` wait for the full timeout. Now one call waits.
+- Open: `p99_spread` refuses calls for the whole fleet while one worker is still fast. Part 4 must decide if the router avoids the slow worker instead.
+- `no_headroom` cannot occur when the gateway controls are on, because the request then waits for KV in our queue. `kv_free` is only a name, and no code uses it.
