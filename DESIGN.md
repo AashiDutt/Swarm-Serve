@@ -36,6 +36,11 @@ as a separate tenant.
 > less. KV is still the predicted first limiter. The logs of the runs show a
 > full pool of 79,680 tokens per worker. See `report/RESULTS.md` section 8.
 
+### Original prediction: old memory value, do not use
+
+Every token count from here to "Which limiter comes first?", and the counts in
+that section, use 48.0 GiB. Use the corrected table above for the real card.
+
     kv_bytes_per_token = 2 (K and V) x 36 layers x 8 KV heads x 128 dim x 2 bytes
                        = 147,456 bytes = 144 KiB
 
@@ -62,6 +67,7 @@ must replace them before the main experiment.
 
 **What the second worker costs:** a second copy of the weights and overhead.
 One worker would hold 231,174 tokens, and two hold 165,324 together, 29% less.
+(On the real card: 212,606 and 146,756, 31% less.)
 We pay that for a real routing choice and a spare worker.
 
 **If we switched model:** Qwen2.5-3B-Instruct has 2 KV heads instead of 8, so
