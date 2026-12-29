@@ -1,6 +1,6 @@
 # TinyHarness: final plan
 
-**Goal:** close the gaps after the 15 GPU runs. Keep the architecture, the model settings and all 15 results. Do not run the full benchmark again. A second, separate experiment (section 6) asks which agent work is worth its GPU time.
+**Goal:** close the gaps after the 15 GPU runs. Keep the architecture, the model settings and all 15 results. Do not run the full benchmark again. V2 (section 6) is a separate experiment with new tasks and eight runs.
 
 **Setup:** one RTX A6000 (Lambda, $1.09 per hour), two vLLM 0.36.0 workers, Qwen3-4B-Instruct-2507 in BF16.
 
@@ -13,7 +13,8 @@
 ```
  LAYER 1  APP: TinyHarness coding agents                              [now]
           Agent scheduler: 1 to 5 agents for each task
-          Worth policy: divide the task, never copy it              [local]
+          V2: task manager + task graph, agents, results board      [local]
+          V2: adaptive agent scheduler                              [local]
                  |                                    ^
                  | requests                           | answers, refusals
                  v                                    |
@@ -131,38 +132,66 @@ One full run took 6 to 7 minutes in the first session. A change of engine settin
 
 **Not planned:** a live overflow server (the code can call one, tested with a stub), KEDA, a prefill/decode split with Mooncake or NIXL (it needs two GPUs), a harness that improves itself, FP8 (this GPU does not support it).
 
-## 6. Second experiment: which agent work is worth it?
+## 6. V2: collaborative swarms
 
 **Message:** SwarmServe does not only make a wasteful swarm faster. It finds the agent work that is worth doing, and then serves that work efficiently. This is the goal. It is not a result before the GPU runs show it.
 
-**Why new tasks:** the first 60 tasks are one small job each. More agents could only repeat the same work, and one agent solved as many as a team.
+**New tasks:** in the first 60 tasks, more agents could only repeat the same work. V2 has 32 new tasks on 10,044 source lines (1,208 before). `mistune` and `sqlparse` (BSD-3-Clause) are the added code.
 
-| | First set | Second set |
+| Shape | Tasks | What it tests |
 |---|---|---|
-| Source lines in the repositories | 1,208 | 10,044 (adds `mistune` and `sqlparse`, BSD-3-Clause) |
-| Tasks | 60, one job each | 32: 12 small, 8 coupled (two files, must not be divided), 12 wide (3 or 4 separate bugs) |
-| Work for each run | A faster run got more tasks | The same 32 tasks, then the run ends |
+| Small | 8 | One bug. One agent is enough. |
+| Coupled | 6 | One problem in two files. Nobody must divide it. |
+| Wide | 10 | 3 or 4 separate bugs. Agents can work at the same time. |
+| Ordered | 8 | A feature in 2 or 3 steps. A later step needs the code of an earlier one. |
 
-**The policy (`app/worth.py`):**
+**How it works (`app/collaborate.py`):**
 
-1. A question gets one agent.
-2. For code, a manager makes one short call and lists the separate parts. Code checks the list. Parts with a common file become one part. A bad list means one agent.
-3. Each part gets one agent. Nobody gets a copy of the work of another agent. The load decides how many run at the same time.
-4. The first agent to change a file owns it. So the changes always fit together.
-5. An agent that repeats a call three times with the same result stops. A change that breaks a passing test is not used.
-6. A second try needs a visible test that fails, 25% of the time left, and room on the GPU. Background work gets none.
+| Part | What it does | S4, S5 | S6, S8 |
+|---|---|---|---|
+| Task manager | One short call lists the parts and their order. Code checks it. A bad plan means one agent. | yes | yes |
+| Task graph | A part starts when the parts it needs are done. TinyHarness runs the graph. | yes | yes |
+| Results board | The state, the files and a one-line report of each finished part. The parts that need it get them. | yes | yes |
+| File owner | The first agent to change a file owns it. | yes | yes |
+| Repair | One more agent if a visible test fails | if 25% of the time is left | also only if the GPU has room, never for batch work |
+| Adaptive scheduler | Starts an agent only if the gateway has room. First the part that most others wait for. No part whose need has failed. Stops an agent that repeats itself. | no | yes |
 
-**Runs (`experiments/worth.yaml`):** one agent, fixed swarm of five, and worth policy, twice each, with the gateway controls on. The order is 1-2-3-3-2-1.
+The board is not a chat. Agents cannot send free messages, because each message costs tokens in a window of 8,192.
 
-    python benchmarks/run_all.py --config experiments/worth.yaml --output results/worth
+**The eight runs (`experiments/v2.yaml`):** the same 32 tasks, tests, model settings and limits in each run.
 
-**The claim holds only if** the worth policy (1) uses fewer tokens for each solved task than the fixed swarm, and (2) solves at least as many tasks as one agent. The report shows both, and compares each task with itself. If one fails, report that.
+| Run | Configuration | Purpose |
+|---|---|---|
+| S1 | Single agent, controls off | New workload baseline |
+| S2 | Single agent, controls on | Infrastructure without swarms |
+| S3 | Competitive swarm of five, controls on | Redundant parallel exploration |
+| S4 | Collaborative swarm, controls off | Task decomposition |
+| S5 | Collaborative swarm, controls on | Application and infrastructure |
+| S6 | S5 and the adaptive scheduler | Smarter work selection |
+| S7 | S2 again | The single-agent baseline again |
+| S8 | S6 again | The collaborative result again |
 
-**Estimated time:** 6 runs of 6 to 10 minutes and a trial of about 15 minutes, so 50 to 75 minutes, or $0.90 to $1.40. This is not in the table of section 4.
+    python benchmarks/run_all.py --config experiments/v2.yaml --output results/v2
 
-**Rehearsal on stub engines (it says nothing about the model):** all six runs finished. The worth policy used fewer tokens for each solved task than the fixed swarm, but more than one agent. A stub does not gain from a short context, so only the GPU can show if a division is worth its extra tokens. The gateway refused some background plans while live latency was over the target. That is the intended rule.
+S7 and S8 use another task order and sampling seed (8, not 7). The same seed would mostly repeat the same answers and show no noise.
 
-**Limits:** the wide tasks are made from separate bugs, so they show what a good division can give, and not how often real work can be divided. The model has probably seen both libraries in training. With 32 tasks, only a large difference in solved tasks can be significant.
+**Batch work (every 8th task):** if the gateway refuses it, the client asks again until the time limit of the task. In the first rehearsal it gave up after four refusals, and each run with controls lost four tasks for that reason only.
+
+**The report gives:** solved tasks for each shape, parts that are right, total tokens (cancelled work included), manager tokens and time, GPU time, and each task against itself.
+
+**The V2 claim holds only if** S6 and S8, against S2 and S7, (1) solve at least as many tasks, and (2) use fewer tokens for each solved task or solve more for each GPU-hour. Report anything else as it is.
+
+**Estimated time:** 8 runs of 6 to 10 minutes and a trial of about 15 minutes, so 65 to 95 minutes, or $1.20 to $1.75. Setup is extra. This is not in the table of section 4.
+
+**Rehearsal on stub engines (it says nothing about the model):** all eight runs finished. S6 and S8 solved the same number of tasks as S2 and S7, and used 59% more tokens. The stub does not gain from a short context or from help, so it can only show the cost of the coordination: the manager used 2% of the tokens, and the extra agents and about 15 repairs in each run used the rest. On the GPU, V2 must solve enough extra tasks to pay for this.
+
+**Limits:**
+
+- We made the wide and ordered tasks. They show what a good division can give, and not how often real work can be divided.
+- The ordered tasks name the functions, so an agent could write a later step without the earlier one. Its test would still fail alone.
+- Three of the eight ordered tasks have no visible test that fails at the start, so a repair cannot start from it.
+- The model has probably seen both libraries in training.
+- S1, S3, S4 and S5 run once. With 32 tasks, only a large difference in solved tasks can be significant.
 
 ## Progress
 
@@ -173,7 +202,7 @@ One full run took 6 to 7 minutes in the first session. A change of engine settin
 | 3 | Guardrail counter (first half of C2) and rules script (first half of C7) done, and tested on stub engines. The GPU test is A1. |
 | 4 | Slow worker rule and three comparison policies done, and tested on stub engines. The GPU test is part of A1. The comparison is P1. |
 | 5 to 8 | Not started |
-| Second experiment | Built, and tested on stub engines only. The GPU runs are open. |
+| V2 | Built, and tested on stub engines only. The eight GPU runs are open. |
 
 Found in Part 3:
 

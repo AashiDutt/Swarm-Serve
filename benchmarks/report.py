@@ -158,7 +158,7 @@ def measure(out: Path) -> dict:
     parsed = [c["parse_ok"] for c in calls if c["parse_ok"] is not None]
     target = done.get("ttft_target_s") or None
     row = {
-        "jobs": done["jobs"],
+        "jobs": done["jobs"], "duration_s": done["duration_s"],
         "solved_in_slo": len(solved),
         "live_solved": sum(not t["background"] for t in solved),
         "live_jobs": len(live_tasks),
@@ -251,9 +251,9 @@ def write(config: dict, out: Path) -> Path:
              "Refused, expired, wrong and unfinished tasks are all in the denominator.", ""]
 
     if any("arm" in r for r in config["runs"]):
-        from benchmarks import work
+        from benchmarks import v2
 
-        text += work.section(config, {r["id"]: out / folder(r) for r in config["runs"]}, rows)
+        text += v2.section(config, {r["id"]: out / folder(r) for r in config["runs"]}, rows)
     groups = config["groups"]
     pairs = [("All controls against no controls", groups["no-controls"], groups["controls"])] \
         if "controls" in groups else []

@@ -213,7 +213,7 @@ class Oracle:
         from app.tasks.larger import load_larger
 
         self.rate = rate
-        # Wide tasks first: their text holds the text of each part.
+        # Tasks with parts first: their text holds the text of each part.
         self.tasks = sorted([*load_larger(), *load_tasks()], key=lambda t: -len(t.parts))
 
     def turn(self, messages: list[dict]) -> tuple[str, dict] | None:
@@ -224,7 +224,9 @@ class Oracle:
         step = sum(m.get("role") == "assistant" for m in messages)
         parts = task.parts or (task,)
         if "Call `plan` once" in str(messages[0].get("content", "")):
-            return "plan", {"parts": [{"goal": p.title, "files": list(p.files)} for p in parts]}
+            return "plan", {"parts": [
+                {"goal": p.title, "files": list(p.files),
+                 "after": [i for i, q in enumerate(parts, 1) if q.id in p.after]} for p in parts]}
         if "Your part is ONLY this" in opening:
             goal = opening.rsplit("Your part is ONLY this: ", 1)[1]
             task = next((p for p in parts if goal.startswith(p.title)), task)

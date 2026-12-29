@@ -37,7 +37,7 @@ KEYS = {
     "agents": {"swarms": int, "background": int, "adaptive": (True, False), "team": (1, 2, 3, 4, 5),
                "task_every_s": (int, float), "arrivals_s": (int, float),
                "slo_s": (int, float), "seed": int,
-               "tasks": ("first", "larger"), "mode": ("race", "worth")},
+               "tasks": ("first", "larger"), "mode": ("race", "collaborative", "adaptive")},
 }
 #: Settings that came after the first experiment, with its values.
 LATER = {"tasks": "first", "mode": "race"}

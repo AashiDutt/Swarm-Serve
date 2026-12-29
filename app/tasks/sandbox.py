@@ -89,7 +89,7 @@ def run_pytest(
     command = [
         *prefix, *inner, "/usr/bin/env", "-i", *(f"{k}={v}" for k, v in env.items()),
         sys.executable, "-m", "pytest", str(Path(target).resolve()),
-        "-q", *([] if every_failure else ["-x"]), "--tb=short", "--no-header", "-p", "no:cacheprovider",
+        "-q", *(["--continue-on-collection-errors"] if every_failure else ["-x"]), "--tb=short", "--no-header", "-p", "no:cacheprovider",
         "--rootdir", str(worktree),
     ]
     proc = subprocess.Popen(

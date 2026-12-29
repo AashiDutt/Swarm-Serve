@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -95,17 +96,31 @@ class Claims:
 
     def __init__(self) -> None:
         self.owner: dict[str, int] = {}
+        #: An agent starts from the finished work of these agents, so it may
+        #: change their files again.
+        self.builds_on: dict[int, set[int]] = {}
         self.refused = 0
+        self._lock = threading.Lock()
 
     def take(self, path: str, agent: int) -> bool:
-        mine = self.owner.setdefault(path, agent) == agent
-        self.refused += not mine
-        return mine
+        with self._lock:
+            owner = self.owner.setdefault(path, agent)
+            if owner != agent and owner not in self.builds_on.get(agent, ()):
+                self.refused += 1
+                return False
+            self.owner[path] = agent
+            return True
 
 
 def failing_tests(output: str) -> frozenset[str]:
     """The names in pytest's summary."""
     return frozenset(re.findall(r"^(?:FAILED|ERROR) (\S+)", output, re.M))
+
+
+def newly_broken(now: frozenset[str], before: frozenset[str]) -> frozenset[str]:
+    """Tests that fail now and passed before. A test file that could not even
+    be imported had hidden its tests, so those are not new failures."""
+    return frozenset(t for t in now - before if t.split("::")[0] not in before)
 
 
 class Tools:
@@ -191,7 +206,7 @@ class Tools:
         head = [
             f"{label}: {', '.join(sorted(names)) or 'none'}" for label, names in (
                 ("Repaired by your change", self.failed_before - now),
-                ("Broken by your change", now - self.failed_before),
+                ("Broken by your change", newly_broken(now, self.failed_before)),
                 ("Failed before and still fail", now & self.failed_before))
         ]
         return "\n".join(head) + "\n\n" + out[-(OUTPUT_CHARS - 600):]
@@ -273,6 +288,9 @@ class Agent:
     failed_before: frozenset[str] | None = None
     claims: Claims | None = None
     stop_when_stuck: bool = False
+    #: Batch work that is refused waits and asks again until the task's time is
+    #: over. Without this, four refusals in 20 s ended the task.
+    patient: bool = False
     role = "coder"
     required = REQUIRED
 
@@ -338,7 +356,7 @@ class Agent:
     async def _ask(self, step: int) -> dict | None:
         """One turn, with retries. None when the gateway would not serve it."""
         attempt = 0
-        while attempt < TRIES:
+        while attempt < TRIES or self.patient:
             call, message, wait = await self._send(step, attempt)
             attempt += 1
             if message is not None:

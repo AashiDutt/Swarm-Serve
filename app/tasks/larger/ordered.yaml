@@ -1,0 +1,709 @@
+# Features in steps, where a later part needs an earlier one (`after`).
+# Each one is a real function that is removed from the repository. So the code
+# that solves it is known, and the hidden tests can be checked against it.
+
+- id: gamma-o1a
+  repo: gamma
+  title: the striptags helper
+  files:
+  - mistune/util.py
+  prompt: Add the function striptags(s) to mistune/util.py. It returns the text without HTML
+    tags and without HTML comments.
+  breaks:
+  - file: mistune/util.py
+    old: "_striptags_re = re.compile(r\"(<!--.*?-->|<[^>]*>)\")\n\n\ndef striptags(s: str)\
+      \ -> str:\n    return _striptags_re.sub(\"\", s)\n\n\n_strip_end_re = "
+    new: '_strip_end_re = '
+  acceptance: |
+    from mistune.util import striptags
+
+    def test_tags_and_comments_go():
+        assert striptags("a <b>c</b><!-- x > y --> d") == "a c d"
+        assert striptags("1 < 2") == "1 < 2"
+
+- id: gamma-o1b
+  repo: gamma
+  title: plain titles in the contents
+  files:
+  - mistune/toc.py
+  prompt: The titles in the table of contents must not hold HTML tags. In mistune/toc.py,
+    use striptags from mistune/util.py on each title.
+  after:
+  - gamma-o1a
+  breaks:
+  - file: mistune/toc.py
+    old: |-
+      from .util import striptags
+
+      if
+    new: |2-
+
+      if
+  - file: mistune/toc.py
+    old: |2
+          text = striptags(html)
+    new: |2
+          text = html
+  acceptance: |
+    import mistune
+    from mistune.toc import add_toc_hook
+
+    def test_titles_are_plain():
+        md = mistune.create_markdown()
+        add_toc_hook(md)
+        _, state = md.parse("# a *b* `c`\n")
+        assert state.env["toc_items"][0][2] == "a b c"
+
+- id: gamma-o1c
+  repo: gamma
+  title: plain alt text of images
+  files:
+  - mistune/renderers/html.py
+  prompt: The alt text of an image must not hold HTML tags. In mistune/renderers/html.py,
+    use striptags from mistune/util.py on the text before it is escaped.
+  after:
+  - gamma-o1a
+  breaks:
+  - file: mistune/renderers/html.py
+    old: from ..util import safe_entity, striptags
+    new: from ..util import safe_entity
+  - file: mistune/renderers/html.py
+    old: alt = escape_text(striptags(text))
+    new: alt = escape_text(text)
+  acceptance: |
+    import mistune
+
+    def test_alt_is_plain():
+        assert 'alt="a b"' in mistune.html("![a *b*](/x.png)")
+        assert 'alt="c"' in mistune.html("![`c`](/x.png)")
+
+- id: delta-o1a
+  repo: delta
+  title: a line splitter that knows strings
+  files:
+  - sqlparse/utils.py
+  prompt: Add the function split_unquoted_newlines(stmt) to sqlparse/utils.py. It splits str(stmt)
+    at each line break and returns the list of lines, but a line break inside a quoted string
+    does not split. SPLIT_REGEX and LINE_MATCH in that file are there for this.
+  breaks:
+  - file: sqlparse/utils.py
+    old: |-
+      def split_unquoted_newlines(stmt):
+          """Split a string on all unquoted newlines.
+
+          Unlike str.splitlines(), this will ignore CR/LF/CR+LF if the requisite
+          character is inside of a string."""
+          text = str(stmt)
+          lines = SPLIT_REGEX.split(text)
+          outputlines = ['']
+          for line in lines:
+              if not line:
+                  continue
+              elif LINE_MATCH.match(line):
+                  outputlines.append('')
+              else:
+                  outputlines[-1] += line
+          return outputlines
+
+
+      def remove_quotes(val):
+    new: 'def remove_quotes(val):'
+  acceptance: |
+    from sqlparse.utils import split_unquoted_newlines
+
+    def test_only_unquoted_breaks_split():
+        assert split_unquoted_newlines("a\nb\r\nc") == ["a", "b", "c"]
+        assert split_unquoted_newlines("a 'x\ny'\nb") == ["a 'x\ny'", "b"]
+
+- id: delta-o1b
+  repo: delta
+  title: strings keep their line ends
+  files:
+  - sqlparse/filters/others.py
+  prompt: sqlparse.format removes spaces at the end of a line even inside a quoted string
+    of several lines. In sqlparse/filters/others.py, SerializerUnicode must use split_unquoted_newlines
+    from sqlparse/utils.py.
+  after:
+  - delta-o1a
+  breaks:
+  - file: sqlparse/filters/others.py
+    old: |-
+      from sqlparse.utils import split_unquoted_newlines
+
+
+      class StripCommentsFilter
+    new: |2-
+
+
+      class StripCommentsFilter
+  - file: sqlparse/filters/others.py
+    old: lines = split_unquoted_newlines(stmt)
+    new: lines = str(stmt).splitlines()
+  acceptance: |
+    import sqlparse
+
+    def test_a_string_is_not_changed():
+        assert sqlparse.format("select 'a  \nb'  \nfrom t") == "select 'a  \nb'\nfrom t"
+
+- id: delta-o2a
+  repo: delta
+  title: the remove_quotes helper
+  files:
+  - sqlparse/utils.py
+  prompt: Add the function remove_quotes(val) to sqlparse/utils.py. It removes one pair of
+    double quotes, single quotes or backticks around a string. It returns None for None, and
+    a string without a pair unchanged.
+  breaks:
+  - file: sqlparse/utils.py
+    old: |-
+      def remove_quotes(val):
+          """Helper that removes surrounding quotes from strings."""
+          if val is None:
+              return
+          if val[0] in ('"', "'", '`') and val[0] == val[-1]:
+              val = val[1:-1]
+          return val
+
+
+      def recurse(*cls):
+    new: 'def recurse(*cls):'
+  acceptance: |
+    from sqlparse.utils import remove_quotes
+
+    def test_one_pair_goes():
+        assert [remove_quotes(v) for v in ('"a"', "'a'", "`a`", "a", '"a')] == ["a", "a", "a", "a", '"a']
+        assert remove_quotes(None) is None
+
+- id: delta-o2b
+  repo: delta
+  title: names without quotes
+  files:
+  - sqlparse/sql.py
+  prompt: get_name, get_real_name, get_alias and get_parent_name in sqlparse/sql.py must return
+    a name without its quotes. Use remove_quotes from sqlparse/utils.py in get_parent_name
+    and _get_first_name.
+  after:
+  - delta-o2a
+  breaks:
+  - file: sqlparse/sql.py
+    old: from sqlparse.utils import imt, remove_quotes
+    new: from sqlparse.utils import imt
+  - file: sqlparse/sql.py
+    old: return remove_quotes(prev_.value) if
+    new: return prev_.value if
+  - file: sqlparse/sql.py
+    old: |-
+      return remove_quotes(token.value)
+                  elif
+    new: |-
+      return token.value
+                  elif
+  acceptance: |
+    import sqlparse
+
+    def test_all_names():
+        name = sqlparse.parse('"s"."t" as `u`')[0].tokens[0]
+        assert (name.get_parent_name(), name.get_real_name(), name.get_alias()) == ("s", "t", "u")
+
+- id: delta-o3a
+  repo: delta
+  title: a filter that cuts long strings
+  files:
+  - sqlparse/filters/tokens.py
+  - sqlparse/filters/__init__.py
+  prompt: Add the class TruncateStringFilter(width, char) to sqlparse/filters/tokens.py and
+    export it from sqlparse/filters/__init__.py. Its process(stream) yields each (ttype, value).
+    A T.Literal.String.Single value with more than width characters between its quotes is
+    cut to width characters, followed by char, inside the same quotes.
+  breaks:
+  - file: sqlparse/filters/tokens.py
+    old: |2
+                  yield ttype, value
+
+
+      class TruncateStringFilter:
+          def __init__(self, width, char):
+              self.width = width
+              self.char = char
+
+          def process(self, stream):
+              for ttype, value in stream:
+                  if ttype != T.Literal.String.Single:
+                      yield ttype, value
+                      continue
+
+                  if value[:2] == "''":
+                      inner = value[2:-2]
+                      quote = "''"
+                  else:
+                      inner = value[1:-1]
+                      quote = "'"
+
+                  if len(inner) > self.width:
+                      value = ''.join((quote, inner[:self.width], self.char, quote))
+                  yield ttype, value
+    new: |2
+                  yield ttype, value
+      # end
+  - file: sqlparse/filters/__init__.py
+    old: |-
+      from sqlparse.filters.tokens import TruncateStringFilter
+
+      from sqlparse.filters.reindent
+    new: |2-
+
+      from sqlparse.filters.reindent
+  - file: sqlparse/filters/__init__.py
+    old: |2-
+          'TruncateStringFilter',
+
+          'ReindentFilter'
+    new: |2-
+
+          'ReindentFilter'
+  acceptance: |
+    from sqlparse import filters, tokens as T
+
+    def test_the_filter():
+        S = T.Literal.String.Single
+        out = list(filters.TruncateStringFilter(3, "..").process([(S, "'abcd'"), (S, "'abc'"), (T.Name, "abcdef")]))
+        assert [v for _, v in out] == ["'abc..'", "'abc'", "abcdef"]
+
+- id: delta-o3b
+  repo: delta
+  title: the truncate_strings option
+  files:
+  - sqlparse/formatter.py
+  prompt: sqlparse.format must accept truncate_strings=N and truncate_char (default '[...]').
+    In sqlparse/formatter.py, validate_options changes N to an int and raises SQLParseError
+    if it is not a number or is 1 or less. build_filter_stack adds filters.TruncateStringFilter
+    to stack.preprocess.
+  after:
+  - delta-o3a
+  breaks:
+  - file: sqlparse/formatter.py
+    old: |2-
+          truncate_strings = options.get('truncate_strings')
+          if truncate_strings is not None:
+              try:
+                  truncate_strings = int(truncate_strings)
+              except (ValueError, TypeError):
+                  raise SQLParseError('Invalid value for truncate_strings: '
+                                      '{!r}'.format(truncate_strings))
+              if truncate_strings <= 1:
+                  raise SQLParseError('Invalid value for truncate_strings: '
+                                      '{!r}'.format(truncate_strings))
+              options['truncate_strings'] = truncate_strings
+              options['truncate_char'] = options.get('truncate_char', '[...]')
+
+          indent_columns = options.get('indent_columns', False)
+    new: '    indent_columns = options.get(''indent_columns'', False)'
+  - file: sqlparse/formatter.py
+    old: |2-
+          if options.get('truncate_strings'):
+              stack.preprocess.append(filters.TruncateStringFilter(
+                  width=options['truncate_strings'], char=options['truncate_char']))
+
+          if options.get('use_space_around_operators', False):
+    new: '    if options.get(''use_space_around_operators'', False):'
+  acceptance: |
+    import pytest
+    import sqlparse
+    from sqlparse.exceptions import SQLParseError
+
+    def test_the_option():
+        assert sqlparse.format("select 'abcdef'", truncate_strings="3") == "select 'abc[...]'"
+        assert sqlparse.format("select 'abcdef'", truncate_strings=3, truncate_char="~") == "select 'abc~'"
+
+    def test_bad_values():
+        for bad in (1, "x"):
+            with pytest.raises(SQLParseError):
+                sqlparse.format("select 1", truncate_strings=bad)
+
+- id: delta-o4a
+  repo: delta
+  title: a filter for the last semicolon
+  files:
+  - sqlparse/filters/others.py
+  - sqlparse/filters/__init__.py
+  prompt: Add the class StripTrailingSemicolonFilter to sqlparse/filters/others.py and export
+    it from sqlparse/filters/__init__.py. Its process(stmt) removes all semicolons and whitespace
+    at the end of stmt.tokens and returns stmt.
+  breaks:
+  - file: sqlparse/filters/others.py
+    old: |-
+      class StripTrailingSemicolonFilter:
+
+          def process(self, stmt):
+              while stmt.tokens and (stmt.tokens[-1].is_whitespace
+                                     or stmt.tokens[-1].value == ';'):
+                  stmt.tokens.pop()
+              return stmt
+
+
+      # ---------------------------
+      # postprocess
+    new: |-
+      # ---------------------------
+      # postprocess
+  - file: sqlparse/filters/__init__.py
+    old: |-
+      from sqlparse.filters.others import StripTrailingSemicolonFilter
+      from sqlparse.filters.others import Spaces
+    new: from sqlparse.filters.others import Spaces
+  - file: sqlparse/filters/__init__.py
+    old: |2-
+          'StripTrailingSemicolonFilter',
+          'Spaces
+    new: '    ''Spaces'
+  acceptance: |
+    import sqlparse
+    from sqlparse import filters
+
+    def test_the_filter():
+        stmt = sqlparse.parse("select 1 ; ")[0]
+        assert str(filters.StripTrailingSemicolonFilter().process(stmt)) == "select 1"
+
+- id: delta-o4b
+  repo: delta
+  title: the filter stack can strip semicolons
+  files:
+  - sqlparse/engine/filter_stack.py
+  prompt: FilterStack in sqlparse/engine/filter_stack.py must accept strip_semicolon=False.
+    When it is true, it adds a StripTrailingSemicolonFilter from sqlparse.filters to stmtprocess.
+  after:
+  - delta-o4a
+  breaks:
+  - file: sqlparse/engine/filter_stack.py
+    old: |-
+      from sqlparse.filters import StripTrailingSemicolonFilter
+
+
+      class
+    new: |2-
+
+
+      class
+  - file: sqlparse/engine/filter_stack.py
+    old: 'def __init__(self, strip_semicolon=False):'
+    new: 'def __init__(self):'
+  - file: sqlparse/engine/filter_stack.py
+    old: |2
+              self._grouping = False
+              if strip_semicolon:
+                  self.stmtprocess.append(StripTrailingSemicolonFilter())
+    new: |2
+              self._grouping = False
+  acceptance: |
+    from sqlparse.engine import FilterStack
+
+    def test_the_stack():
+        assert [str(s) for s in FilterStack(strip_semicolon=True).run("select 1;")] == ["select 1"]
+        assert [str(s) for s in FilterStack().run("select 1;")] == ["select 1;"]
+
+- id: delta-o4c
+  repo: delta
+  title: split without semicolons
+  files:
+  - sqlparse/__init__.py
+  prompt: sqlparse.split in sqlparse/__init__.py must accept strip_semicolon=False and give
+    it to engine.FilterStack.
+  after:
+  - delta-o4b
+  breaks:
+  - file: sqlparse/__init__.py
+    old: 'def split(sql, encoding=None, strip_semicolon=False):'
+    new: 'def split(sql, encoding=None):'
+  - file: sqlparse/__init__.py
+    old: |2-
+          :param strip_semicolon: If True, remove trainling semicolons
+              (default: False).
+          :returns: A list of strings.
+    new: '    :returns: A list of strings.'
+  - file: sqlparse/__init__.py
+    old: engine.FilterStack(strip_semicolon=strip_semicolon)
+    new: engine.FilterStack( )
+  acceptance: |
+    import sqlparse
+
+    def test_split():
+        assert sqlparse.split("select 1; select 2 ;", strip_semicolon=True) == ["select 1", "select 2"]
+        assert sqlparse.split("select 1; select 2;") == ["select 1;", "select 2;"]
+
+- id: beta-o1a
+  repo: beta
+  title: who needs a package
+  files:
+  - taskgraph/resolve.py
+  prompt: Add the method requirers_of(name) to Resolution in taskgraph/resolve.py. It returns
+    the names of the requirers of the package from self.demands, in their order, and an empty
+    list for a package that nobody demands.
+  breaks:
+  - file: taskgraph/resolve.py
+    old: |2-
+          def requirers_of(self, name: str) -> list[str]:
+              return [who for who, _c in self.demands.get(name, [])]
+
+
+      def _best(
+    new: def _best(
+  acceptance: |
+    from taskgraph.resolve import Resolution
+
+    def test_requirers():
+        r = Resolution(demands={"a": [("x 1", None), ("y 2", None)]})
+        assert r.requirers_of("a") == ["x 1", "y 2"] and r.requirers_of("b") == []
+
+- id: beta-o1b
+  repo: beta
+  title: the critical path
+  files:
+  - taskgraph/schedule.py
+  prompt: 'Add the function critical_path(graph, durations) to taskgraph/schedule.py. It returns
+    (path, length): the longest chain of dependencies by build time as a list of names, first
+    dependency first, and its total time. A package without a duration takes 0. An empty graph
+    gives ([], 0.0).'
+  breaks:
+  - file: taskgraph/schedule.py
+    old: |-
+      def critical_path(graph: Graph, durations: dict[str, float]) -> tuple[list[str], float]:
+          """The longest chain of dependencies by build time, and its length."""
+          best: dict[str, tuple[list[str], float]] = {}
+
+          def longest(node: str) -> tuple[list[str], float]:
+              if node in best:
+                  return best[node]
+              own = float(durations.get(node, 0.0))
+              deps = graph.edges[node]
+              if not deps:
+                  best[node] = ([node], own)
+              else:
+                  path, length = max(
+                      (longest(d) for d in sorted(deps)), key=lambda pair: (pair[1], pair[0])
+                  )
+                  best[node] = (path + [node], length + own)
+              return best[node]
+
+          if not graph.edges:
+              return [], 0.0
+          paths = [longest(node) for node in graph.nodes]
+          path, length = max(paths, key=lambda pair: (pair[1], pair[0]))
+          return path, length
+
+
+      def schedule(graph
+    new: def schedule(graph
+  acceptance: |
+    from taskgraph.graph import Graph
+    from taskgraph.schedule import critical_path
+
+    def test_the_longest_chain():
+        g = Graph.from_edges({"a": [], "b": ["a"], "c": ["a"], "d": ["b", "c"]})
+        assert critical_path(g, {"a": 1, "b": 5, "c": 2, "d": 1}) == (["a", "b", "d"], 7.0)
+        assert critical_path(Graph(), {}) == ([], 0.0)
+
+- id: beta-o1c
+  repo: beta
+  title: fuller reports
+  files:
+  - taskgraph/report.py
+  prompt: 'In taskgraph/report.py, resolution_lines must add '' (for x, y)'' after the version,
+    with the names from resolution.requirers_of, if there are any. schedule_lines must end
+    with the line ''critical path (7s): a -> b -> d'', with the result of critical_path from
+    taskgraph/schedule.py.'
+  after:
+  - beta-o1a
+  - beta-o1b
+  breaks:
+  - file: taskgraph/report.py
+    old: import Schedule, critical_path
+    new: import Schedule
+  - file: taskgraph/report.py
+    old: |2-
+              requirers = resolution.requirers_of(name)
+              who = f"  (for {', '.join(requirers)})" if requirers else ""
+              lines.append(f"{name} {release.version}{who}")
+    new: '        lines.append(f"{name} {release.version}")'
+  - file: taskgraph/report.py
+    old: |2-
+          path, length = critical_path(graph, durations)
+          lines = [f"{schedule
+    new: '    lines = [f"{schedule'
+  - file: taskgraph/report.py
+    old: |
+      {slot.name}")
+          lines.append(f"critical path ({length:g}s): {' -> '.join(path)}")
+    new: |
+      {slot.name}")
+  acceptance: |
+    from taskgraph.graph import Graph
+    from taskgraph.registry import Registry
+    from taskgraph.report import resolution_lines, schedule_lines
+    from taskgraph.resolve import resolve
+    from taskgraph.schedule import schedule
+    from taskgraph.spec import parse_requirement
+
+    def test_requirers_are_named():
+        reg = Registry.from_rows([("a", "1.0.0", ["b>=1.0.0"], 1.0), ("b", "1.0.0", [], 1.0)])
+        lines = resolution_lines(resolve(reg, [parse_requirement("a==1.0.0")]))
+        assert lines == ["a 1.0.0  (for the root)", "b 1.0.0  (for a 1.0.0)"]
+
+    def test_the_critical_path_is_last():
+        g = Graph.from_edges({"a": [], "b": ["a"]})
+        d = {"a": 1.0, "b": 2.0}
+        assert schedule_lines(schedule(g, d), g, d)[-1] == "critical path (3s): a -> b"
+
+- id: alpha-o1a
+  repo: alpha
+  title: Table.limit
+  files:
+  - tabby/table.py
+  prompt: Add the method limit(n) to Table in tabby/table.py. It returns a new Table with
+    the first n rows and the same columns and schema. A negative n raises ValueError.
+  breaks:
+  - file: tabby/table.py
+    old: |2-
+          def limit(self, n: int) -> Table:
+              if n < 0:
+                  raise ValueError("limit cannot be negative")
+              return replace(self, rows=self.rows[:n])
+
+          def rename(
+    new: '    def rename('
+  acceptance: |
+    import pytest
+    from tabby.table import Table
+
+    def test_limit():
+        t = Table.build(["a"], [{"a": 1}, {"a": 2}], {"a": "int"})
+        assert t.limit(1).column("a") == [1] and len(t.limit(9)) == 2 and len(t) == 2
+        with pytest.raises(ValueError):
+            t.limit(-1)
+
+- id: alpha-o1b
+  repo: alpha
+  title: the limit clause
+  files:
+  - tabby/query.py
+  prompt: run_query in tabby/query.py must accept 'limit N' as the last clause of a query,
+    and apply Table.limit after the ordering. A missing or bad number raises QueryError.
+  after:
+  - alpha-o1a
+  breaks:
+  - file: tabby/query.py
+    old: |2-
+          cap: int | None = None
+          if tokens[:1] and tokens[0].lower() == "limit":
+              tokens.pop(0)
+              if not tokens:
+                  raise QueryError("'limit' needs a number")
+              try:
+                  cap = int(tokens.pop(0))
+              except ValueError as exc:
+                  raise QueryError("'limit' needs a whole number") from exc
+
+          if tokens:
+              raise QueryError(f"unexpected trailing
+    new: |2-
+          if tokens:
+              raise QueryError(f"unexpected trailing
+  - file: tabby/query.py
+    old: |2-
+          if cap is not None:
+              result = result.limit(cap)
+          return result
+    new: '    return result'
+  acceptance: |
+    import pytest
+    from tabby.query import QueryError, run_query
+    from tabby.table import Table
+
+    T = Table.build(["a"], [{"a": 1}, {"a": 3}, {"a": 2}], {"a": "int"})
+
+    def test_limit_is_after_the_order():
+        assert run_query(T, "select a order by a desc limit 2").column("a") == [3, 2]
+
+    def test_bad_numbers():
+        for text in ("select a limit", "select a limit x"):
+            with pytest.raises(QueryError):
+                run_query(T, text)
+
+- id: alpha-o2a
+  repo: alpha
+  title: Table.order_by
+  files:
+  - tabby/table.py
+  prompt: Add the method order_by(name, descending=False) to Table in tabby/table.py. It returns
+    a new Table sorted by that column. Rows with None in the column come last in both directions.
+    An unknown column raises ColumnError.
+  breaks:
+  - file: tabby/table.py
+    old: |2-
+          def order_by(self, name: str, descending: bool = False) -> Table:
+              """Sort by one column. Nulls go last either way."""
+              self.require(name)
+              present = [row for row in self.rows if row.get(name) is not None]
+              absent = [row for row in self.rows if row.get(name) is None]
+              present.sort(key=lambda row: row[name], reverse=descending)
+              return replace(self, rows=tuple(present + absent))
+
+          def limit(
+    new: '    def limit('
+  acceptance: |
+    import pytest
+    from tabby.table import ColumnError, Table
+
+    def test_order_by():
+        t = Table.build(["a"], [{"a": 2}, {"a": None}, {"a": 1}], {"a": "int"})
+        assert t.order_by("a").column("a") == [1, 2, None]
+        assert t.order_by("a", descending=True).column("a") == [2, 1, None]
+        with pytest.raises(ColumnError):
+            t.order_by("b")
+
+- id: alpha-o2b
+  repo: alpha
+  title: the order by clause
+  files:
+  - tabby/query.py
+  prompt: run_query in tabby/query.py must accept 'order by COLUMN', with an optional 'desc',
+    before the limit clause, and apply Table.order_by to the result. A missing column raises
+    QueryError.
+  after:
+  - alpha-o2a
+  breaks:
+  - file: tabby/query.py
+    old: |2-
+          order: tuple[str, bool] | None = None
+          if tokens[:1] and tokens[0].lower() == "order":
+              tokens.pop(0)
+              if not tokens or tokens.pop(0).lower() != "by":
+                  raise QueryError("expected 'order by'")
+              rest = _take_until(tokens, {"limit"})
+              if not rest:
+                  raise QueryError("'order by' needs a column")
+              name = rest.pop(0)
+              descending = bool(rest) and rest[0].lower() in ("desc", "descending")
+              order = (name, descending)
+
+          cap: int | None = None
+    new: '    cap: int | None = None'
+  - file: tabby/query.py
+    old: |2-
+          if order is not None:
+              result = result.order_by(order[0], order[1])
+          if cap
+    new: '    if cap'
+  acceptance: |
+    import pytest
+    from tabby.query import QueryError, run_query
+    from tabby.table import Table
+
+    T = Table.build(["a"], [{"a": 1}, {"a": 3}, {"a": 2}], {"a": "int"})
+
+    def test_order_by():
+        assert run_query(T, "select a order by a").column("a") == [1, 2, 3]
+        assert run_query(T, "select a order by a desc limit 1").column("a") == [3]
+
+    def test_a_missing_column():
+        with pytest.raises(QueryError):
+            run_query(T, "select a order by")

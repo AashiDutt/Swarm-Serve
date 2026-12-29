@@ -1,0 +1,70 @@
+# V2: collaborative swarms. Eight runs, one command:
+#
+#   python benchmarks/run_all.py --config experiments/v2.yaml --output results/v2
+#
+# New tasks and a new label. Do not compare these runs with the 15 runs of
+# capstone.yaml: the tasks, the time limit and the end rule are different.
+# Every run does the same 32 tasks once and ends when all are done.
+#
+# Written before the first GPU run. The V2 claim holds only if S6 and S8,
+# against S2 and S7,
+#   1. solve more tasks, or the same number, and
+#   2. use fewer tokens for each solved task, or solve more per GPU-hour.
+# Anything else is reported as it is.
+
+name: v2
+proofs: false
+
+budget: {usd_per_hour: 1.09, last_run_starts_h: 3.0, ceiling_usd: 8}
+
+reference:
+  engine: {profile: constrained, workers: 2, prefix_caching: true}
+  gateway: {controls: "on", routing: kv, reserve: adaptive, queue: priority}
+  agents:
+    tasks: larger
+    mode: race              # race with team 1 is one agent for each task
+    swarms: 5               # the trial may raise it, for all runs
+    background: 1           # for the trial. In the runs, every 8th task is batch work
+    adaptive: false
+    team: 1
+    task_every_s: 20        # for the trial only
+    arrivals_s: 300         # for the trial only
+    slo_s: 240              # a task can have four parts
+    seed: 7
+
+ttft_target: {factor: 2.0, floor_s: 0.5}
+
+controls_off: &off {controls: "off", routing: round_robin}
+
+# S7 and S8 repeat S2 and S6 with another task order and sampling seed. The
+# same seed would mostly repeat the same answers and show no noise.
+runs:
+  - {id: 1, name: s1-single-off, arm: S1 single agent, proves: new workload baseline,
+     change: {gateway: *off}}
+  - {id: 2, name: s2-single-on, arm: S2 single agent + controls, proves: infrastructure without swarms, change: {}}
+  - {id: 3, name: s3-competitive-on, arm: S3 competitive swarm + controls, proves: redundant parallel exploration,
+     change: {agents: {team: 5}}}
+  - {id: 4, name: s4-collaborative-off, arm: S4 collaborative swarm, proves: task decomposition,
+     change: {gateway: *off, agents: {mode: collaborative}}}
+  - {id: 5, name: s5-collaborative-on, arm: S5 collaborative swarm + controls, proves: application and infrastructure,
+     change: {agents: {mode: collaborative}}}
+  - {id: 6, name: s6-adaptive-on, arm: S6 S5 + adaptive scheduler, proves: smarter work selection,
+     change: {agents: {mode: adaptive}}}
+  - {id: 7, name: s7-single-on-repeat, arm: S7 repeat of S2, proves: the single-agent baseline again,
+     change: {agents: {seed: 8}}}
+  - {id: 8, name: s8-adaptive-on-repeat, arm: S8 repeat of S6, proves: the collaborative result again,
+     change: {agents: {mode: adaptive, seed: 8}}}
+
+# base -> other. Each pair changes one thing, except the two that say so.
+compare:
+  - {title: Infrastructure without swarms, base: [1], other: [2]}
+  - {title: Copies of the same work, base: [2, 7], other: [3]}
+  - {title: Task decomposition (controls off), base: [1], other: [4]}
+  - {title: Infrastructure with collaborative swarms, base: [4], other: [5]}
+  - {title: Task decomposition (controls on), base: [2, 7], other: [5]}
+  - {title: Smarter work selection, base: [5], other: [6, 8]}
+  - {title: "THE V2 CLAIM: all of V2 against the best simple setup", base: [2, 7], other: [6, 8]}
+  - {title: Noise only (S2 and its repeat), base: [2], other: [7]}
+  - {title: Noise only (S6 and its repeat), base: [6], other: [8]}
+
+groups: {}

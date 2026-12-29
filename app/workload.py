@@ -130,7 +130,7 @@ class Outcome:
     #: A wide task has several separate bugs. Every other task has one part.
     parts_total: int = 1
     parts_fixed: int = 0
-    #: What the policy decided and why. See app/worth.py.
+    #: What the policy decided and why. See app/collaborate.py.
     decision: dict = field(default_factory=dict)
 
     @property
@@ -192,6 +192,7 @@ async def run_job(
     larger = {} if seed is None else {
         "failed_before": await asyncio.to_thread(failed_at_start, job.task, work),
         "max_steps": MAX_STEPS * max(1, len(job.task.parts)),
+        "patient": job.background,
     }
 
     async def spawn(spec, prompt, ctx, /, *, label, extra_tools, inbox) -> str:
@@ -382,10 +383,10 @@ async def run(
                 # starts when the swarm takes it. Counted from the planned
                 # time, one slow task left the ones behind it 20 of their 120 s.
                 job = replace(job, due_s=clock(), swarm=number)
-                if mode == "worth":
-                    from app.worth import run_worth
+                if mode != "race":
+                    from app.collaborate import run_team_job
 
-                    result = await run_worth(job, url=url, run_id=run_id, client=client,
+                    result = await run_team_job(job, adaptive=mode == "adaptive", url=url, run_id=run_id, client=client,
                                              record=record, clock=clock, slo_s=slo_s, seed=seed,
                                              active=stats.agents)
                     finished(result)

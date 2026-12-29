@@ -28,6 +28,7 @@ TEMPLATES: dict[str, tuple[int, int]] = {
     "solver_verifier": (2, 2),
     "hierarchical": (3, 5),
     "parallel": (2, 5),
+    "graph": (2, 5),
 }
 
 MAX_SWARM = 5
@@ -96,6 +97,8 @@ class WorkItem:
     title: str
     prompt: str
     agent: str = "general-purpose"
+    #: `graph` only: the positions of the items this one needs first.
+    after: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -115,6 +118,8 @@ def plan_tasks(policy: SwarmPolicy, goal: str, work: list[WorkItem]) -> list[Pla
     * `single` — one teammate, no dependencies.
     * `solver_verifier` — `solve`, then `verify` on its result.
     * `parallel(n)` — n independent teammates. The report is the merge.
+    * `graph(n)` — one teammate for each of n items, never a copy, each
+      after the items it needs.
     * `hierarchical(n)` — `plan`, then n-2 workers on the plan, then
       `integrate` on all of them.
 
@@ -149,6 +154,14 @@ def plan_tasks(policy: SwarmPolicy, goal: str, work: list[WorkItem]) -> list[Pla
         return [
             PlannedTask(f"work-{i}", item(i).title, item(i).prompt, item(i).agent)
             for i in range(n)
+        ]
+
+    if policy.topology == "graph":
+        if len(work) != n:
+            raise PolicyError(f"a graph of {n} needs {n} work items, not {len(work)}")
+        return [
+            PlannedTask(f"work-{i}", w.title, w.prompt, w.agent, [f"work-{d}" for d in w.after])
+            for i, w in enumerate(work)
         ]
 
     # hierarchical

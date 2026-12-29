@@ -96,9 +96,11 @@ class Task:
     acceptance: str = ""
     #: Files the task is about. A hint for the agent, and a check on the task.
     files: tuple[str, ...] = ()
-    #: A wide task only (app/tasks/larger): the separate bugs it is made of.
+    #: A task that can be divided (app/tasks/larger): its true parts.
     #: The grader uses them. An agent or a manager never sees them.
     parts: tuple[Task, ...] = ()
+    #: A part of an ordered task: the ids of the parts it needs first.
+    after: tuple[str, ...] = ()
 
     @property
     def repo_path(self) -> Path:
