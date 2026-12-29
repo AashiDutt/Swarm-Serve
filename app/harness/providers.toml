@@ -13,7 +13,7 @@
 # So the optimizer runs as `batch` and is the traffic that gets shed first.
 
 [providers.gateway]
-label = "TinyHarness gateway (interactive)"
+label = "SwarmServe gateway (interactive)"
 base_url = "http://127.0.0.1:8080/v1"
 api = "chat"
 # Empty on purpose: the gateway is ours and needs no key. A non-empty value
@@ -37,7 +37,7 @@ extra_headers = { "X-Policy-Version" = "v1" }
 extra_body = { temperature = 0.2, top_p = 0.9, seed = 0, tenant = "interactive", priority = 0 }
 
 [providers.gateway_batch]
-label = "TinyHarness gateway (optimizer, batch tenant)"
+label = "SwarmServe gateway (optimizer, batch tenant)"
 base_url = "http://127.0.0.1:8080/v1"
 api = "chat"
 api_key_env = ""

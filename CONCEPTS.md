@@ -1,4 +1,4 @@
-# Course concepts, and where TinyHarness shows them
+# Course concepts, and where SwarmServe shows them
 
 Source: the six cohort decks (Class 1, 2, 3, 5b, Week 6, Week 7).
 
@@ -16,10 +16,10 @@ ones that are worth closing, and says plainly which are out of scope.
 
 ## Class 1 — Life of an LLM call
 
-| Concept | Where TinyHarness shows it | Status |
+| Concept | Where SwarmServe shows it | Status |
 |---|---|---|
 | Seven steps, three owners (client, gateway, engine) | `control/gateway/serve.py`, `control/router/router.py` | shown |
-| OpenAI-compatible request shape; swap `base_url`, change nothing else | `app/harness/providers.toml` redirects TinyHarness with config only | shown |
+| OpenAI-compatible request shape; swap `base_url`, change nothing else | `app/harness/providers.toml` redirects the agent library with config only | shown |
 | TTFT, inter-token latency, tokens per second | `cluster/scripts/measure_calibration.py` | shown |
 | Prefill is compute-bound; decode is memory-bound | `cluster/profiles.toml` predicts the first limiter per profile | shown |
 | The roofline | not modelled | absent |
@@ -33,7 +33,7 @@ ones that are worth closing, and says plainly which are out of scope.
 
 ## Class 2 — Engine surgery I
 
-| Concept | Where TinyHarness shows it | Status |
+| Concept | Where SwarmServe shows it | Status |
 |---|---|---|
 | Cache K and V, never Q | background for the KV arithmetic | shown |
 | KV cache size and the memory explosion | §5 of the plan, recomputed per frozen model | shown |
@@ -48,7 +48,7 @@ ones that are worth closing, and says plainly which are out of scope.
 
 ## Class 3 — Engine surgery II
 
-| Concept | Where TinyHarness shows it | Status |
+| Concept | Where SwarmServe shows it | Status |
 |---|---|---|
 | The three problems: memory, batching, routing | the three are the gateway's own gates | shown |
 | vLLM against SGLang against llama.cpp | §2 locks vLLM. `backends/sglang.py` stays protocol-only | shown |
@@ -65,7 +65,7 @@ ones that are worth closing, and says plainly which are out of scope.
 
 ## Class 5b — Parallelism and concurrency
 
-| Concept | Where TinyHarness shows it | Status |
+| Concept | Where SwarmServe shows it | Status |
 |---|---|---|
 | **Request / engine / device, the three altitudes** | the whole architecture divides this way | shown |
 | Name the resource each decision protects: FLOPs, bandwidth, capacity | not named anywhere | absent |
@@ -83,9 +83,9 @@ ones that are worth closing, and says plainly which are out of scope.
 
 ## Week 6 — Control plane
 
-| Concept | Where TinyHarness shows it | Status |
+| Concept | Where SwarmServe shows it | Status |
 |---|---|---|
-| Four workloads A, B, C, D | **not named. TinyHarness is workload C** | absent |
+| Four workloads A, B, C, D | **not named. SwarmServe is workload C** | absent |
 | For C, prefix hit rate is the whole game | hits are scraped; E10 compares cache-aware organisation | shown |
 | Admission control is not rate limiting | the bucket and `should_shed` are separate gates | shown |
 | The unit of admission is a token, not a request | `prompt_tokens + max_new_tokens` | shown |
@@ -115,7 +115,7 @@ ones that are worth closing, and says plainly which are out of scope.
 
 ## Week 7 — Communication plane
 
-| Concept | Where TinyHarness shows it | Status |
+| Concept | Where SwarmServe shows it | Status |
 |---|---|---|
 | The two fabrics, and the 36× gap | one node, two GPUs. Scale-up only | partial |
 | Scale-out, RDMA, NCCL, the three collectives | no collectives. No parallelism | n/a |
@@ -150,7 +150,7 @@ reads the prefix hit rate. A hit that the optimizer paid for would inflate it.
 
 ### 2. The prefix hash covers only 256 characters
 
-The same line truncates at `text[:256]`, which is about 64 tokens. TinyHarness
+The same line truncates at `text[:256]`, which is about 64 tokens. SwarmServe
 is workload C: an agentic swarm whose teammates share a long system prompt and
 then diverge. Every teammate of one swarm therefore hashes alike, whatever
 each one actually asks. The router places them together on that evidence.
@@ -185,7 +185,7 @@ The course's headline claim is that 80 per cent utilisation gives a 14×
 latency multiplier rather than 5×, because LLM output lengths vary. The deck
 says plainly: "you have never plotted yours".
 
-TinyHarness generates its own workload, over 60 tasks of four families. It can
+SwarmServe generates its own workload, over 60 tasks of four families. It can
 measure the coefficient of variation of its own service times, put its own
 number in the M/M/1 table, and show where its own curve bends. Few projects
 are placed to do that.
@@ -201,7 +201,7 @@ item in this list.
 Class 3 names the retry storm and says the fix belongs at the router:
 idempotency tokens and request deduplication, not client backoff alone.
 
-TinyHarness's own client retries on 429 with `retry-after-ms`. The severe
+The agent library's own client retries on 429 with `retry-after-ms`. The severe
 profile exists to make the gateway refuse. A swarm that is refused, retries,
 and is refused again is the taught failure, built from the project's own
 parts.
@@ -231,7 +231,7 @@ reads it back. It belongs in `verify_engine_capabilities.py`, beside the
 
 ### 8. The workload is never named as workload C
 
-Week 6's lens is four workloads. TinyHarness is unmistakably C, agentic
+Week 6's lens is four workloads. SwarmServe is unmistakably C, agentic
 multi-turn with high prefix reuse. Naming it makes the design legible: it says
 why prefix hit rate is the headline metric, why session affinity matters, and
 where the project deviates from the recommended stack. The deck recommends

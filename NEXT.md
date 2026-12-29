@@ -1,4 +1,4 @@
-# TinyHarness: final plan
+# SwarmServe: final plan
 
 **Status:** all of sessions A and B ran on 2026-12-29. The results are in `report/RESULTS2.md`. Section Progress says what is left.
 
@@ -13,7 +13,7 @@
 All parts ran on the GPU: `[now]` in the first session, `[GPU]` in the second one.
 
 ```
- LAYER 1  APP: TinyHarness coding agents                              [now]
+ LAYER 1  APP: SwarmServe coding agents                               [now]
           Agent scheduler: 1 to 5 agents for each task
           V2: task manager + task graph, agents, results board      [GPU]
           V2: adaptive agent scheduler                              [GPU]
@@ -152,7 +152,7 @@ One full run took 6 to 7 minutes in the first session. A change of engine settin
 | Part | What it does | S4, S5 | S6, S8 |
 |---|---|---|---|
 | Task manager | One short call lists the parts and their order. Code checks it. A bad plan means one agent. | yes | yes |
-| Task graph | A part starts when the parts it needs are done. TinyHarness runs the graph. | yes | yes |
+| Task graph | A part starts when the parts it needs are done. The agent library runs the graph. | yes | yes |
 | Results board | The state, the files and a one-line report of each finished part. The parts that need it get them. | yes | yes |
 | File owner | The first agent to change a file owns it. | yes | yes |
 | Repair | One more agent if a visible test fails | if 25% of the time is left | also only if the GPU has room, never for batch work |

@@ -9,12 +9,12 @@
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
-  name: tinyharness-serving
+  name: swarmserve-serving
   labels:
     release: kube-prometheus-stack
 spec:
   groups:
-    - name: tinyharness.serving
+    - name: swarmserve.serving
       interval: 30s
       rules:
 

@@ -18,7 +18,7 @@ The final asks for an app, a control plane that decides what enters the GPU, and
 
 The repo has most of the pieces, but reading the code turned up gaps that the earlier plan missed:
 
-- **We cannot measure our own first-word time.** `serve.py` sends the whole answer at the end, so the TTFT that TinyHarness records is really total time. The dashboard shows only vLLM's TTFT, which starts after our admit, place and queue steps. The gateway's effect is invisible.
+- **We cannot measure our own first-word time.** `serve.py` sends the whole answer at the end, so the TTFT that the agent library records is really total time. The dashboard shows only vLLM's TTFT, which starts after our admit, place and queue steps. The gateway's effect is invisible.
 - **Agents can't use tools through the gateway.** `control/router/pools.py` never forwards tool definitions and drops tool calls from replies.
 - **Our queue never holds anything.** `admission.py` records a request, then forwards it immediately. `pop_next` is never used by the gateway.
 - **A closed connection doesn't cancel work.** `VLLMWorker.abort` does nothing.

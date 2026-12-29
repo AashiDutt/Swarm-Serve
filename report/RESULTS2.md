@@ -1,6 +1,6 @@
 # The second GPU session
 
-TinyHarness / SwarmServe, 2026-12-29. The same card, engine and model as the
+SwarmServe, 2026-12-29. The same card, engine and model as the
 [first session](RESULTS.md): one RTX A6000 (46,068 MiB), vLLM 0.36.0,
 Qwen3-4B-Instruct-2507. The raw tables are in [session2/](session2/).
 

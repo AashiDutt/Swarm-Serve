@@ -309,7 +309,7 @@ starts when a swarm takes the task. Refused, expired and unfinished tasks are
 failures. Model-written code runs without credentials, with limits and with no
 network; each run records which network block was in force.
 
-**The turn loop is ours, and the team is TinyHarness's.** Its default prompt is
+**The turn loop is ours, and the team is the agent library's.** Its default prompt is
 2,515 tokens, 30% of the window, and it contains the working directory, so two
 agents would share no prefix. `SwarmController` still runs the team.
 

@@ -1,4 +1,4 @@
-# SwarmServe (TinyHarness)
+# SwarmServe
 
 A control plane that lets many coding agents share **one small GPU**. It decides which agent work
 runs, where it runs and when, and it refuses work that the GPU cannot do in time.

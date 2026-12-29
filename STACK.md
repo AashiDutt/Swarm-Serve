@@ -1,4 +1,4 @@
-# The TinyHarness stack, layer by layer
+# The SwarmServe stack, layer by layer
 
 What each layer is, which software it uses, which technique it applies, and
 why. Plain language. Every number that must be measured is marked
@@ -19,7 +19,7 @@ measurable.
 ```mermaid
 flowchart TB
     subgraph L6["6 · HARNESS  (the agents)"]
-        TH["TinyHarness 0.1.0<br/>run_team · agent loop · tools · usage meter"]
+        TH["Agent library<br/>run_team · agent loop · tools · usage meter"]
         POL["swarm policy: topology · tokens · verification · context"]
     end
 
@@ -373,7 +373,7 @@ counted separately from the GPU spend.
 | spec | value | why |
 |---|---|---|
 | library | **TinyHarness (`tinyharness_lm` 0.1.0)**, about 20,000 lines | the agent loop, the swarm scheduler, the tool abstraction and token accounting already work. Rewriting them would be the project |
-| how it is redirected | **config only** | `base_url` points at the gateway. Not one line of TinyHarness is patched |
+| how it is redirected | **config only** | `base_url` points at the gateway. Not one line of the library is patched |
 | sampling | pinned through `extra_body` deep-merge | temperature 0.2, top_p 0.9, seed 0 |
 | the join key | `send_ids = true` | it already sends `X-Session-ID`, `X-Agent-ID`, `X-Parent-Agent-ID`, `X-Agent-Role`, `X-Task` |
 | tenants | two providers, one endpoint | `gateway` is interactive at priority 0. `gateway_batch` is batch at priority 1 |
@@ -442,7 +442,7 @@ Cut from the project. DESIGN.md, Scope, records why.
 |---|---|---|
 | metrics | Prometheus | the engine already speaks it |
 | dashboards | Grafana, generated from code | a dashboard edited by hand is a dashboard nobody can reproduce |
-| traces | append-only JSONL, already in TinyHarness | **do not build a trace system.** Three of the four levels exist |
+| traces | append-only JSONL, already in the agent library | **do not build a trace system.** Three of the four levels exist |
 | the join | **`X-Agent-ID`** | this one header joins agent-level traces to request-level records |
 | GPU attribution | **never claimed per request** | two replicas share no card, but no honest per-request GPU number exists. The join log says so in its own header |
 
@@ -503,7 +503,7 @@ Replaced by PLAN.md, steps 8 to 11, and DESIGN.md, Rules set before the run.
 | LMCache, Mooncake, cluster KV | KV | real infrastructure, for a problem one GPU does not have |
 | NCCL tuning, RDMA, InfiniBand | fabric | no collectives, no second node |
 | LoRA, reinforcement learning | model | the model is frozen. That is the entire premise |
-| a new trace system | observability | three of the four levels already exist in TinyHarness |
+| a new trace system | observability | three of the four levels already exist in the agent library |
 
 ---
 

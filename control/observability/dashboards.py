@@ -587,7 +587,7 @@ def harness() -> dict:
     """
     return _dash(
         "class6-harness",
-        "TinyHarness - leases, budgets and attribution",
+        "SwarmServe - leases, budgets and attribution",
         [
             _panel(
                 1,
@@ -684,7 +684,7 @@ def harness() -> dict:
                 y=24,
             ),
         ],
-        ["tinyharness", "leases", "attribution"],
+        ["swarmserve", "leases", "attribution"],
     )
 
 
