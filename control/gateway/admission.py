@@ -135,9 +135,9 @@ class Gateway:
             int(os.environ.get("ORCH_SEATS", DEFAULT_SEATS)) if seats is None else seats,
             self.discipline,
         )
-        #: Slow start of a worker that came back. A switch, so a run can show
-        #: what it buys.
-        self.slow_start = str(os.environ.get("ORCH_SLOW_START", "on")).strip().lower() != "off"
+        #: Slow start of a worker that came back. Off: on the GPU (A7) it made
+        #: the wait after a restart longer in both pairs of runs.
+        self.slow_start = str(os.environ.get("ORCH_SLOW_START", "off")).strip().lower() == "on"
         self.routing = routing_mode()
         #: See reserve.py. One switch per technique, so a run can turn off
         #: exactly one of them.

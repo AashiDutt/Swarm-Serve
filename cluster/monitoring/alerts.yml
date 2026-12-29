@@ -41,7 +41,7 @@ groups:
         labels: {severity: page, layer: engine}
         annotations:
           summary: "{{ $labels.instance }} gives no metrics"
-          action: "Read logs/engine-*.log and restart this worker. The other worker carries the load. The slow start opens the seats again in steps."
+          action: "Read logs/engine-*.log and restart this worker. The other worker carries the load."
 
       # 4. All is served and the work is not done. In the 15 GPU runs a normal
       # share was 0.39 to 0.50.

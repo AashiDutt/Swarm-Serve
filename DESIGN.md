@@ -2,7 +2,8 @@
 
 Written layer by layer. A section appears here once its layer is built.
 Every number is labelled **predicted** (paper) or **measured** (a scrape from
-our GPU). Nothing is measured yet.
+our GPU). The measured results are in `report/RESULTS.md` (15 runs) and
+`report/RESULTS2.md` (second session, with V2 and HAMi).
 
 ## Part 0. The application
 
@@ -379,6 +380,25 @@ say so. These runs were chosen after seeing results, and each runs once.
 solved 31 and 34 tasks against 16 and 16. Small teams explain most of that gain.
 At the same team size, the gateway rules stopped preemption and raised the cache
 hit rate, and did not clearly solve more tasks (28 off, 30 on, one run each).
+
+## Part 4. After the second GPU session (2026-12-29)
+
+The numbers are in `report/RESULTS2.md`. These are the decisions that follow.
+
+| Decision | Reason |
+|---|---|
+| **Slow start: off by default.** `ORCH_SLOW_START=on` starts it. | After a worker returned, the p95 TTFT was 9.5 and 10.3 s with it, and 4.8 and 6.5 s without it. A new process is only 0.03 s slower for its first answer. |
+| **Priority queue: keep.** | A live request passed a background one, and a short step with less time passed a long prompt, in 5 of 5 tries each. |
+| **HAMi: not in the default setup.** | Its memory limit works, but vLLM already limits its own memory. The 50/50 compute limit did not protect a quiet user. The agents did not run on it. |
+| **Two workers: keep, because the project asks for them.** | They let us test placement and failure. They were not faster than one worker (run 23, and run 2 before). |
+| **V2 (divided work, adaptive scheduler): keep.** | It passed the rule from before the runs. The noise is large, and more seeds are the next step. |
+
+**Still open: background work can starve.** The latency rule has no lower limit for it. In V2 no background task was solved
+with controls on, and Locust got 14 of 3,339 background calls answered. A small fixed share is the next change. We did not
+add it now, because no GPU run would have tested it.
+
+**A mistake in our trial.** The V2 trial ran one agent for each swarm and the old tasks, so it did not find an overload, and
+its target of 0.706 s was strict. A trial must use the same tasks and the same number of agents as the runs.
 
 ## Rules set before the run
 

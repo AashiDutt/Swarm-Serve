@@ -148,7 +148,7 @@ def trial(config: dict, engines: Engines, out: Path) -> dict:
         settings = copy.deepcopy(base)
         settings["agents"] |= {"swarms": swarms, "background": min(1, swarms - 1)}
         row = one_run(engines, settings, out / f"trial-{swarms}", target_s=0, split="pilot")
-        print(f"   {swarms * 5} agents: live p95 TTFT {report.show(row['ttft_p95_s'])} s, "
+        print(f"   {swarms * settings['agents'].get('team', 5)} agents: live p95 TTFT {report.show(row['ttft_p95_s'])} s, "
               f"waiting in {report.show(row['waiting_share'])} of scrapes, "
               f"{report.show(row['preemptions'])} preemptions", flush=True)
         return row

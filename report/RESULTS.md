@@ -1,5 +1,7 @@
 # What the runs showed
 
+This is the first session. The second one, with V2 and HAMi, is in [RESULTS2.md](RESULTS2.md).
+
 TinyHarness, 2026-12-28. One RTX A6000 (48 GB) on Lambda, vLLM 0.36.0, Qwen3-4B-Instruct.
 
 **The question:** can a control plane let many teams of coding agents share one small GPU?

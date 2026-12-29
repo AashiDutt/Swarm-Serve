@@ -5,7 +5,7 @@ This replaces the earlier two-GPU plan, which is in git history (`f7c8ea6`).
 | Layer | Status |
 |---|---|
 | 1 to 7, on the laptop | done and rehearsed on stub engines |
-| 8 to 11, on the GPU | not started. **No GPU result exists yet** |
+| 8 to 11, on the GPU | done in two sessions, 2026-12-28 and 2026-12-29. See `report/` |
 
 **Revised 2026-12-28 after two outside reviews.** The GPU part is now 12 runs
 and 3 proof sessions, in `experiments/capstone.yaml`, for 3 to 4 GPU hours.

@@ -187,6 +187,12 @@ class Gateway:
             # Overflow stays off unless the caller asks for it.
             "OVERFLOW_BASE_URL": "", "REDIS_URL": "", **env,
         }
+        # box.sh exports the model. A command by hand does not, and vLLM then
+        # refused every call with 404.
+        from app.harness.pins import read
+
+        if "LOCAL_MODEL" not in os.environ and (model := read()["model"]["repo"]):
+            full["LOCAL_MODEL"] = model
         (out / "join.jsonl").unlink(missing_ok=True)
         (out / "gateway-env.json").write_text(json.dumps(
             {k: v for k, v in sorted(full.items()) if "KEY" not in k}, indent=2) + "\n")

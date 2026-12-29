@@ -1,0 +1,91 @@
+{
+  "name": "Each guardrail and admission rule",
+  "stub": false,
+  "checks": [
+    {
+      "claim": "Guardrail model_not_allowed",
+      "passed": true,
+      "detail": "400 model_not_allowed; 0 calls reached admission"
+    },
+    {
+      "claim": "Guardrail empty_prompt",
+      "passed": true,
+      "detail": "400 empty_prompt; 0 calls reached admission"
+    },
+    {
+      "claim": "Guardrail bad_max_tokens",
+      "passed": true,
+      "detail": "400 bad_max_tokens; 0 calls reached admission"
+    },
+    {
+      "claim": "Guardrail max_tokens_too_large",
+      "passed": true,
+      "detail": "400 max_tokens_too_large; 0 calls reached admission"
+    },
+    {
+      "claim": "Guardrail prompt_too_long",
+      "passed": true,
+      "detail": "400 prompt_too_long; 0 calls reached admission"
+    },
+    {
+      "claim": "Guardrail workflow_budget_exhausted",
+      "passed": true,
+      "detail": "400 workflow_budget_exhausted; 0 calls reached admission"
+    },
+    {
+      "claim": "Guardrail bad_json",
+      "passed": true,
+      "detail": "400 bad_json"
+    },
+    {
+      "claim": "A request that cannot fit the context window is refused",
+      "passed": true,
+      "detail": "400 over_model_len, Retry-After None, 0 engine calls"
+    },
+    {
+      "claim": "A deadline that cannot be met is refused",
+      "passed": true,
+      "detail": "429 deadline_unmeetable, Retry-After None, 0 engine calls"
+    },
+    {
+      "claim": "One worker over the KV limit: the call goes to the other one",
+      "passed": true,
+      "detail": "KV use [0.95, 0.0]; status 200; dispatches [0.0, 1.0]"
+    },
+    {
+      "claim": "Both workers over the KV limit: the call is refused",
+      "passed": true,
+      "detail": "503 kv_pressure, Retry-After 5, 0 engine calls; KV use [0.95, 0.98]"
+    },
+    {
+      "claim": "A normal call is served again after the KV load ended",
+      "passed": true,
+      "detail": "after 0.7 s"
+    },
+    {
+      "claim": "Too many requests wait inside vLLM: the call is refused",
+      "passed": true,
+      "detail": "503 queue_depth, Retry-After 5, 0 engine calls; waiting in vLLM [16.0, 16.0], limit 16"
+    },
+    {
+      "claim": "A normal call is served again after the vLLM queue emptied",
+      "passed": true,
+      "detail": "after 1.0 s"
+    },
+    {
+      "claim": "One worker has no fresh metrics: the other one serves the call",
+      "passed": true,
+      "detail": "200 "
+    },
+    {
+      "claim": "No worker has fresh metrics: the call is refused",
+      "passed": true,
+      "detail": "503 no_signal, Retry-After 1, 0 engine calls"
+    },
+    {
+      "claim": "A normal call is served again after the engines came back",
+      "passed": true,
+      "detail": "after 3.4 s"
+    }
+  ]
+}

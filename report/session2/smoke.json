@@ -1,0 +1,61 @@
+{
+  "name": "Smoke test",
+  "stub": false,
+  "checks": [
+    {
+      "claim": "engine-0 answers a streamed call",
+      "passed": true,
+      "detail": "Qwen/Qwen3-4B-Instruct-2507, status 200, first token after 0.15401968800006216 s"
+    },
+    {
+      "claim": "engine-0 exports the metrics we use",
+      "passed": true,
+      "detail": "missing: none"
+    },
+    {
+      "claim": "engine-0 makes a tool call",
+      "passed": true,
+      "detail": "tool_choice=required"
+    },
+    {
+      "claim": "engine-1 answers a streamed call",
+      "passed": true,
+      "detail": "Qwen/Qwen3-4B-Instruct-2507, status 200, first token after 0.12699946299994735 s"
+    },
+    {
+      "claim": "engine-1 exports the metrics we use",
+      "passed": true,
+      "detail": "missing: none"
+    },
+    {
+      "claim": "engine-1 makes a tool call",
+      "passed": true,
+      "detail": "tool_choice=required"
+    },
+    {
+      "claim": "The step limits of vLLM are recorded",
+      "passed": true,
+      "detail": "{'max_num_batched_tokens': 2048, 'max_num_seqs': 32, 'enable_chunked_prefill': True, 'long_prefill_token_threshold': 0}"
+    },
+    {
+      "claim": "A call passes guard, admit, place and queue",
+      "passed": true,
+      "detail": "status 200, first token after 0.15771270000004733 s"
+    },
+    {
+      "claim": "A bad request stops at the guardrail",
+      "passed": true,
+      "detail": "status 400"
+    },
+    {
+      "claim": "The gateway reads both workers",
+      "passed": true,
+      "detail": "2 healthy"
+    },
+    {
+      "claim": "No reservation stays behind",
+      "passed": true,
+      "detail": "0 tokens"
+    }
+  ]
+}

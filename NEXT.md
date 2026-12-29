@@ -1,5 +1,7 @@
 # TinyHarness: final plan
 
+**Status:** all of sessions A and B ran on 2026-12-29. The results are in `report/RESULTS2.md`. Section Progress says what is left.
+
 **Goal:** close the gaps after the 15 GPU runs. Keep the architecture, the model settings and all 15 results. Do not run the full benchmark again. V2 (section 6) is a separate experiment with new tasks and eight runs.
 
 **Setup:** one RTX A6000 (Lambda, $1.09 per hour), two vLLM 0.36.0 workers, Qwen3-4B-Instruct-2507 in BF16.
@@ -8,13 +10,13 @@
 
 ## 1. Architecture
 
-`[now]` ran on the GPU. `[local]` is tested locally only. `[new]` must be built.
+All parts ran on the GPU: `[now]` in the first session, `[GPU]` in the second one.
 
 ```
  LAYER 1  APP: TinyHarness coding agents                              [now]
           Agent scheduler: 1 to 5 agents for each task
-          V2: task manager + task graph, agents, results board      [local]
-          V2: adaptive agent scheduler                              [local]
+          V2: task manager + task graph, agents, results board      [GPU]
+          V2: adaptive agent scheduler                              [GPU]
                  |                                    ^
                  | requests                           | answers, refusals
                  v                                    |
@@ -22,13 +24,13 @@
           Guardrails -> Admit -> Place (chooses the worker)           [now]
           Request scheduler, one queue for each worker:
             deadline, priority, aging, KV reserve                     [now]
-          Tenant limit, KV over 90%, stale metrics                    [local]
-          Slow worker: live work avoids it, background is refused     [local]
-          Slow start for a returned worker                            [local]
+          Tenant limit, KV over 90%, stale metrics                    [GPU]
+          Slow worker: live work avoids it, background is refused     [GPU]
+          Slow start for a returned worker (off by default)            [GPU]
              |                      |                      |
           Queue A                Queue B            503 / 529 only
              |                      |                      v
-             v                      v               OVERFLOW     [local]
+             v                      v               OVERFLOW     [GPU]
  LAYER 3  Worker A :8000         Worker B :8001     decision is recorded,
           vLLM scheduler         vLLM scheduler     nothing is sent, max 20
           prefill + decode       prefill + decode
@@ -38,11 +40,11 @@
  LAYER 4  1x RTX A6000, 48 GB, shared by both workers                 [now]
 
  NOT IN THE REQUEST PATH
- HAMi     Scheduler + device plugin on k3s. Limits the GPU memory     [new]
-          and compute of Worker A and Worker B. Scripts ready, never run.
+ HAMi     Scheduler + device plugin on k3s. Limits the GPU memory     [GPU]
+          and compute of Worker A and Worker B. Tested alone, without the agents.
  METRICS  Workers -> gateway: used by Admit and Place                 [now]
           All layers -> Prometheus -> Grafana, notebook               [now]
-          Prometheus -> four alerts                                   [local]
+          Prometheus -> four alerts                                   [GPU]
 ```
 
 | Scheduler | It decides | Status |
@@ -50,7 +52,7 @@
 | Agent scheduler | How many agents work on a task | Now |
 | Gateway request scheduler | Which request goes next, after Place chose the worker | Now |
 | vLLM scheduler | Which sequences run in the next GPU step | Now |
-| HAMi | How much GPU memory and compute each worker can use | Scripts ready, never run |
+| HAMi | How much GPU memory and compute each worker can use | Tested alone on the GPU. The memory limit works, the compute limit did not help |
 
 HAMi works when a worker starts and while it runs. It does not see single requests. With one GPU it has no choice of GPU, so the test is about its limits.
 
@@ -198,14 +200,21 @@ S7 and S8 use another task order and sampling seed (8, not 7). The same seed wou
 | Part | Status |
 |---|---|
 | 1 | Done. The memory values are those of the rented card. |
-| 2 | Overflow done (C5). It records the decision and sends nothing when only `OVERFLOW_MODEL` is set. The GPU test is part of A1. |
-| 3 | Guardrail counter and rules script done. The GPU test is A1. |
-| 4 | Slow worker rule and three comparison policies done. The GPU test is part of A1. The comparison is P1. |
-| 5 | Done: wait reasons (C2), slow start (C6), notebook for all 15 runs (C1, `notebook/part5_queue.ipynb`). The GPU tests are A5 and A7. |
-| 6 | Restart and warm-up script done. The GPU test is A5. |
-| 7 | `make smoke` done (C9, `benchmarks/smoke.py`). |
-| 8 | Done: six dashboards (C3), four alerts (C4, checked with `promtool`), Locust file (C7), HAMi scripts (C8, `cluster/hami/install.sh`, `benchmarks/hami.py`). |
-| V2 | Built, and tested on stub engines only. The eight GPU runs are open. |
+| 2 | Done. A1 recorded the overflow decisions on the GPU and sent nothing. |
+| 3 | Done. A1 passed on the GPU, after one wrong test prompt was corrected. |
+| 4 | Done. A1 tested the slow worker rule. The comparison of placement policies (P1) did not run. |
+| 5 | Done. A5 showed the queue order. A7 showed that the slow start does not help, so it is off. |
+| 6 | Done. Ten restarts: ready after 39 s, first answer 0.26 s. |
+| 7 | Done. The smoke test passed 11 of 11 on the GPU. |
+| 8 | Done. Dashboards and alerts recorded both sessions. Locust and HAMi ran on the GPU. |
+| V2 | Done. It passed its rule, with much noise. |
+
+Left to do:
+
+- More seeds for S1, S2, S4 and S6. This needs a GPU, about 10 minutes for each run.
+- A small fixed share for background work, then one GPU run to test it.
+- Session C (P1 to P3) is optional.
+- The user pushes the repository and rotates the keys.
 
 Found in Part 3:
 
@@ -221,6 +230,11 @@ Found in Parts 5 to 8:
 - Fixed: a refusal from Place reached the client without its reason code.
 - In the 15 runs, 141 answers started and then met their 60-second limit. The gateway log calls this `no_eligible_pod`, which is a poor name.
 - `KVFullAndPreempting` is true in the overloaded runs without controls (30% to 95% of the scrapes) and in no run with controls.
-- The slow start can make the wait longer, because the other worker carries more load in that time. A7 decides if it stays on.
+- The slow start can make the wait longer, because the other worker carries more load in that time. A7 confirmed it, and it is now off by default.
 
-Not tested before the GPU: Locust itself (only its file, with a stand-in), k3s, HAMi, the vLLM image, and the tool-call and step-limit checks of the smoke test.
+Found in the second GPU session:
+
+- Fixed: the terminal label of the trial counted five agents for each swarm. V2 had one.
+- Fixed: a test started by hand did not set the model name, and vLLM refused every call with 404.
+- Fixed: two tests had a wrong setup (context window, background order). Both passed when repeated on the GPU.
+- Background work can starve while live users are over the target.
