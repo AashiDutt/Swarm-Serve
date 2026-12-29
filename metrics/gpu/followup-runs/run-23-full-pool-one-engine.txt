@@ -1,0 +1,339 @@
+# TYPE orch_requests_total counter
+orch_requests_total 2242
+# TYPE orch_shed_total counter
+orch_shed_total{reason="no_eligible_pod",code="503"} 5
+orch_shed_total{reason="over_model_len",code="400"} 13
+orch_shed_total{reason="queue_depth",code="503"} 387
+# HELP orch_guard_rejected_total Refused before admission. Not in orch_requests_total
+# TYPE orch_guard_rejected_total counter
+# TYPE orch_pick_total counter
+orch_pick_total 1842
+# TYPE orch_pick_unknown_snapshot_total counter
+orch_pick_unknown_snapshot_total 0
+# TYPE orch_sticky_total counter
+orch_sticky_total 11
+# TYPE orch_tokens_in_flight gauge
+orch_tokens_in_flight{phase="prefill"} 0
+orch_tokens_in_flight{phase="decode"} 0
+# TYPE orch_kv_free_ratio gauge
+orch_kv_free_ratio 1.0
+# TYPE orch_planner_desired_replicas gauge
+orch_planner_desired_replicas{pool="prefill"} 0
+orch_planner_desired_replicas{pool="decode"} 0
+# TYPE orch_overflow_total counter
+orch_overflow_total 0
+# HELP orch_overflow_failed_total Sent out, but the remote endpoint gave no answer
+# TYPE orch_overflow_failed_total counter
+orch_overflow_failed_total 0
+# HELP orch_overflow_would_total Would have left. No endpoint is set, so nothing was sent
+# TYPE orch_overflow_would_total counter
+orch_overflow_would_total 0
+# TYPE orch_completed_total counter
+orch_completed_total 1689
+# TYPE orch_kv_transfer_total counter
+orch_kv_transfer_total 0
+# TYPE orch_kv_transfer_tokens counter
+orch_kv_transfer_tokens 0
+# TYPE orch_kv_evict_total counter
+orch_kv_evict_total 0
+# HELP orch_prefix_ghost_total Prefix records dropped because the believed cache exceeded the measured KV pool. Each is a hit the router would have scored on data the engine had already evicted
+# TYPE orch_prefix_ghost_total counter
+orch_prefix_ghost_total 0
+# HELP orch_answers_total Agent replies the application judged. The denominator for the two series below
+# TYPE orch_answers_total counter
+orch_answers_total 0
+# HELP orch_parse_ok_total Replies that had the shape the caller asked for. A 200 carrying prose where a patch was wanted counts here as a failure and everywhere else as a success
+# TYPE orch_parse_ok_total counter
+orch_parse_ok_total 0
+# HELP orch_needs_human_total Replies where the agent gave up, asked a question or refused. Well-formed prose, and a failed turn
+# TYPE orch_needs_human_total counter
+orch_needs_human_total 0
+# HELP orch_token_estimate_fallback_total Gate decisions made on the len//4 character heuristic because the caller sent no token count
+# TYPE orch_token_estimate_fallback_total counter
+orch_token_estimate_fallback_total 0
+# HELP orch_requests_unattributed_total Requests with no X-Agent-ID, which cannot be joined to any agent trace
+# TYPE orch_requests_unattributed_total counter
+orch_requests_unattributed_total 0
+# TYPE orch_place_total counter
+orch_place_total{capability="text"} 1689
+# TYPE orch_request_duration_seconds histogram
+orch_request_duration_seconds_bucket{stage="gateway",le="0.005"} 349
+orch_request_duration_seconds_bucket{stage="gateway",le="0.01"} 353
+orch_request_duration_seconds_bucket{stage="gateway",le="0.025"} 364
+orch_request_duration_seconds_bucket{stage="gateway",le="0.05"} 376
+orch_request_duration_seconds_bucket{stage="gateway",le="0.1"} 385
+orch_request_duration_seconds_bucket{stage="gateway",le="0.25"} 404
+orch_request_duration_seconds_bucket{stage="gateway",le="0.5"} 426
+orch_request_duration_seconds_bucket{stage="gateway",le="1.0"} 568
+orch_request_duration_seconds_bucket{stage="gateway",le="2.5"} 1556
+orch_request_duration_seconds_bucket{stage="gateway",le="5.0"} 1813
+orch_request_duration_seconds_bucket{stage="gateway",le="10.0"} 2010
+orch_request_duration_seconds_bucket{stage="gateway",le="30.0"} 2153
+orch_request_duration_seconds_bucket{stage="gateway",le="+Inf"} 2242
+orch_request_duration_seconds_sum{stage="gateway"} 10590.404629400979
+orch_request_duration_seconds_count{stage="gateway"} 2242
+orch_request_duration_seconds_bucket{stage="pick",le="0.005"} 1842
+orch_request_duration_seconds_bucket{stage="pick",le="0.01"} 1842
+orch_request_duration_seconds_bucket{stage="pick",le="0.025"} 1842
+orch_request_duration_seconds_bucket{stage="pick",le="0.05"} 1842
+orch_request_duration_seconds_bucket{stage="pick",le="0.1"} 1842
+orch_request_duration_seconds_bucket{stage="pick",le="0.25"} 1842
+orch_request_duration_seconds_bucket{stage="pick",le="0.5"} 1842
+orch_request_duration_seconds_bucket{stage="pick",le="1.0"} 1842
+orch_request_duration_seconds_bucket{stage="pick",le="2.5"} 1842
+orch_request_duration_seconds_bucket{stage="pick",le="5.0"} 1842
+orch_request_duration_seconds_bucket{stage="pick",le="10.0"} 1842
+orch_request_duration_seconds_bucket{stage="pick",le="30.0"} 1842
+orch_request_duration_seconds_bucket{stage="pick",le="+Inf"} 1842
+orch_request_duration_seconds_sum{stage="pick"} 0.13019289600788397
+orch_request_duration_seconds_count{stage="pick"} 1842
+orch_request_duration_seconds_bucket{stage="local",le="0.005"} 105
+orch_request_duration_seconds_bucket{stage="local",le="0.01"} 237
+orch_request_duration_seconds_bucket{stage="local",le="0.025"} 346
+orch_request_duration_seconds_bucket{stage="local",le="0.05"} 376
+orch_request_duration_seconds_bucket{stage="local",le="0.1"} 383
+orch_request_duration_seconds_bucket{stage="local",le="0.25"} 404
+orch_request_duration_seconds_bucket{stage="local",le="0.5"} 425
+orch_request_duration_seconds_bucket{stage="local",le="1.0"} 563
+orch_request_duration_seconds_bucket{stage="local",le="2.5"} 1556
+orch_request_duration_seconds_bucket{stage="local",le="5.0"} 1813
+orch_request_duration_seconds_bucket{stage="local",le="10.0"} 2009
+orch_request_duration_seconds_bucket{stage="local",le="30.0"} 2153
+orch_request_duration_seconds_bucket{stage="local",le="+Inf"} 2242
+orch_request_duration_seconds_sum{stage="local"} 10609.531495784018
+orch_request_duration_seconds_count{stage="local"} 2242
+orch_request_duration_seconds_bucket{stage="overflow",le="0.005"} 0
+orch_request_duration_seconds_bucket{stage="overflow",le="0.01"} 0
+orch_request_duration_seconds_bucket{stage="overflow",le="0.025"} 0
+orch_request_duration_seconds_bucket{stage="overflow",le="0.05"} 0
+orch_request_duration_seconds_bucket{stage="overflow",le="0.1"} 0
+orch_request_duration_seconds_bucket{stage="overflow",le="0.25"} 0
+orch_request_duration_seconds_bucket{stage="overflow",le="0.5"} 0
+orch_request_duration_seconds_bucket{stage="overflow",le="1.0"} 0
+orch_request_duration_seconds_bucket{stage="overflow",le="2.5"} 0
+orch_request_duration_seconds_bucket{stage="overflow",le="5.0"} 0
+orch_request_duration_seconds_bucket{stage="overflow",le="10.0"} 0
+orch_request_duration_seconds_bucket{stage="overflow",le="30.0"} 0
+orch_request_duration_seconds_bucket{stage="overflow",le="+Inf"} 0
+orch_request_duration_seconds_sum{stage="overflow"} 0.0
+orch_request_duration_seconds_count{stage="overflow"} 0
+orch_request_duration_seconds_bucket{stage="e2e",le="0.005"} 105
+orch_request_duration_seconds_bucket{stage="e2e",le="0.01"} 237
+orch_request_duration_seconds_bucket{stage="e2e",le="0.025"} 346
+orch_request_duration_seconds_bucket{stage="e2e",le="0.05"} 376
+orch_request_duration_seconds_bucket{stage="e2e",le="0.1"} 383
+orch_request_duration_seconds_bucket{stage="e2e",le="0.25"} 404
+orch_request_duration_seconds_bucket{stage="e2e",le="0.5"} 425
+orch_request_duration_seconds_bucket{stage="e2e",le="1.0"} 563
+orch_request_duration_seconds_bucket{stage="e2e",le="2.5"} 1556
+orch_request_duration_seconds_bucket{stage="e2e",le="5.0"} 1813
+orch_request_duration_seconds_bucket{stage="e2e",le="10.0"} 2009
+orch_request_duration_seconds_bucket{stage="e2e",le="30.0"} 2153
+orch_request_duration_seconds_bucket{stage="e2e",le="+Inf"} 2242
+orch_request_duration_seconds_sum{stage="e2e"} 10609.531495784018
+orch_request_duration_seconds_count{stage="e2e"} 2242
+# HELP orch_ttft_seconds Our own time to first token, split by the span that produced it. The engine's own histogram starts after admit, place and queue, so it cannot show their cost
+# TYPE orch_ttft_seconds histogram
+orch_ttft_seconds_bucket{stage="admit",le="0.0005"} 1517
+orch_ttft_seconds_bucket{stage="admit",le="0.001"} 1574
+orch_ttft_seconds_bucket{stage="admit",le="0.0025"} 1579
+orch_ttft_seconds_bucket{stage="admit",le="0.005"} 1580
+orch_ttft_seconds_bucket{stage="admit",le="0.01"} 1583
+orch_ttft_seconds_bucket{stage="admit",le="0.025"} 1598
+orch_ttft_seconds_bucket{stage="admit",le="0.05"} 1645
+orch_ttft_seconds_bucket{stage="admit",le="0.1"} 1667
+orch_ttft_seconds_bucket{stage="admit",le="0.25"} 1687
+orch_ttft_seconds_bucket{stage="admit",le="0.5"} 1689
+orch_ttft_seconds_bucket{stage="admit",le="1.0"} 1689
+orch_ttft_seconds_bucket{stage="admit",le="2.5"} 1689
+orch_ttft_seconds_bucket{stage="admit",le="5.0"} 1689
+orch_ttft_seconds_bucket{stage="admit",le="10.0"} 1689
+orch_ttft_seconds_bucket{stage="admit",le="+Inf"} 1689
+orch_ttft_seconds_sum{stage="admit"} 7.722259838010359
+orch_ttft_seconds_count{stage="admit"} 1689
+orch_ttft_seconds_bucket{stage="queue",le="0.0005"} 163
+orch_ttft_seconds_bucket{stage="queue",le="0.001"} 1587
+orch_ttft_seconds_bucket{stage="queue",le="0.0025"} 1661
+orch_ttft_seconds_bucket{stage="queue",le="0.005"} 1673
+orch_ttft_seconds_bucket{stage="queue",le="0.01"} 1685
+orch_ttft_seconds_bucket{stage="queue",le="0.025"} 1688
+orch_ttft_seconds_bucket{stage="queue",le="0.05"} 1688
+orch_ttft_seconds_bucket{stage="queue",le="0.1"} 1689
+orch_ttft_seconds_bucket{stage="queue",le="0.25"} 1689
+orch_ttft_seconds_bucket{stage="queue",le="0.5"} 1689
+orch_ttft_seconds_bucket{stage="queue",le="1.0"} 1689
+orch_ttft_seconds_bucket{stage="queue",le="2.5"} 1689
+orch_ttft_seconds_bucket{stage="queue",le="5.0"} 1689
+orch_ttft_seconds_bucket{stage="queue",le="10.0"} 1689
+orch_ttft_seconds_bucket{stage="queue",le="+Inf"} 1689
+orch_ttft_seconds_sum{stage="queue"} 1.3916413169963562
+orch_ttft_seconds_count{stage="queue"} 1689
+orch_ttft_seconds_bucket{stage="engine",le="0.0005"} 0
+orch_ttft_seconds_bucket{stage="engine",le="0.001"} 0
+orch_ttft_seconds_bucket{stage="engine",le="0.0025"} 0
+orch_ttft_seconds_bucket{stage="engine",le="0.005"} 0
+orch_ttft_seconds_bucket{stage="engine",le="0.01"} 0
+orch_ttft_seconds_bucket{stage="engine",le="0.025"} 0
+orch_ttft_seconds_bucket{stage="engine",le="0.05"} 0
+orch_ttft_seconds_bucket{stage="engine",le="0.1"} 1
+orch_ttft_seconds_bucket{stage="engine",le="0.25"} 87
+orch_ttft_seconds_bucket{stage="engine",le="0.5"} 371
+orch_ttft_seconds_bucket{stage="engine",le="1.0"} 1435
+orch_ttft_seconds_bucket{stage="engine",le="2.5"} 1689
+orch_ttft_seconds_bucket{stage="engine",le="5.0"} 1689
+orch_ttft_seconds_bucket{stage="engine",le="10.0"} 1689
+orch_ttft_seconds_bucket{stage="engine",le="+Inf"} 1689
+orch_ttft_seconds_sum{stage="engine"} 1157.6375265970028
+orch_ttft_seconds_count{stage="engine"} 1689
+orch_ttft_seconds_bucket{stage="total",le="0.0005"} 0
+orch_ttft_seconds_bucket{stage="total",le="0.001"} 0
+orch_ttft_seconds_bucket{stage="total",le="0.0025"} 0
+orch_ttft_seconds_bucket{stage="total",le="0.005"} 0
+orch_ttft_seconds_bucket{stage="total",le="0.01"} 0
+orch_ttft_seconds_bucket{stage="total",le="0.025"} 0
+orch_ttft_seconds_bucket{stage="total",le="0.05"} 0
+orch_ttft_seconds_bucket{stage="total",le="0.1"} 0
+orch_ttft_seconds_bucket{stage="total",le="0.25"} 83
+orch_ttft_seconds_bucket{stage="total",le="0.5"} 362
+orch_ttft_seconds_bucket{stage="total",le="1.0"} 1431
+orch_ttft_seconds_bucket{stage="total",le="2.5"} 1689
+orch_ttft_seconds_bucket{stage="total",le="5.0"} 1689
+orch_ttft_seconds_bucket{stage="total",le="10.0"} 1689
+orch_ttft_seconds_bucket{stage="total",le="+Inf"} 1689
+orch_ttft_seconds_sum{stage="total"} 1166.7514277520095
+orch_ttft_seconds_count{stage="total"} 1689
+# HELP orch_ttft_cv2 Squared coefficient of variation of total TTFT over the last 512 requests. Above 1 the queue is burstier than Poisson and the latency multiplier at a given utilisation is worse than 1/(1-p). A sliding window: across a phase change a lifetime figure measures the change, not the burstiness
+# TYPE orch_ttft_cv2 gauge
+orch_ttft_cv2 0.20517610479839493
+# TYPE orch_replica_healthy gauge
+# TYPE orch_replica_saturating gauge
+# TYPE orch_replica_kv_free_ratio gauge
+# TYPE orch_replica_tokens_in_flight gauge
+# TYPE orch_replica_waiting gauge
+# TYPE orch_replica_running gauge
+# TYPE orch_replica_queue_depth gauge
+# TYPE orch_replica_active_requests gauge
+orch_replica_healthy{pool="prefill",pod="engine-0"} 1
+orch_replica_saturating{pool="prefill",pod="engine-0"} 0
+orch_replica_kv_free_ratio{pool="prefill",pod="engine-0"} 1.0
+orch_replica_kv_capacity_tokens{pool="prefill",pod="engine-0"} 152576
+orch_replica_tokens_in_flight{pool="prefill",pod="engine-0"} 0
+orch_replica_waiting{pool="prefill",pod="engine-0"} 0
+orch_replica_running{pool="prefill",pod="engine-0"} 0
+orch_replica_queue_depth{pool="prefill",pod="engine-0"} 0
+orch_replica_active_requests{pool="prefill",pod="engine-0"} 0
+orch_replica_healthy{pool="decode",pod="engine-0"} 1
+orch_replica_saturating{pool="decode",pod="engine-0"} 0
+orch_replica_kv_free_ratio{pool="decode",pod="engine-0"} 1.0
+orch_replica_kv_capacity_tokens{pool="decode",pod="engine-0"} 152576
+orch_replica_tokens_in_flight{pool="decode",pod="engine-0"} 0
+orch_replica_waiting{pool="decode",pod="engine-0"} 0
+orch_replica_running{pool="decode",pod="engine-0"} 0
+orch_replica_queue_depth{pool="decode",pod="engine-0"} 0
+orch_replica_active_requests{pool="decode",pod="engine-0"} 0
+# HELP orch_gateway_queue_depth Requests waiting in OUR queue for a seat on this worker. vllm:num_requests_waiting counts the engine's own waiting set, which is a different queue
+# TYPE orch_gateway_queue_depth gauge
+# TYPE orch_gateway_queue_seats_held gauge
+# TYPE orch_gateway_queue_admitted_total counter
+# TYPE orch_gateway_queue_expired_total counter
+# TYPE orch_gateway_queue_wait_seconds_total counter
+orch_gateway_queue_depth{pod="engine-0"} 0
+orch_gateway_queue_seats_held{pod="engine-0"} 0
+orch_gateway_queue_admitted_total{pod="engine-0"} 1842
+orch_gateway_queue_expired_total{pod="engine-0"} 0
+orch_gateway_queue_wait_seconds_total{pod="engine-0"} 0.8241114616394043
+# HELP orch_gateway_queue_seats Seats open now. Fewer than the maximum during the slow start of a worker that came back
+# TYPE orch_gateway_queue_seats gauge
+# HELP orch_gateway_queue_wait_reason_seconds_total Time in our queue by what was missing: seat, ramp, kv, prefill budget, or behind another request
+# TYPE orch_gateway_queue_wait_reason_seconds_total counter
+orch_gateway_queue_seats{pod="engine-0"} 64
+orch_gateway_queue_wait_reason_seconds_total{pod="engine-0",reason="seat"} 0.000000
+orch_gateway_queue_wait_reason_seconds_total{pod="engine-0",reason="ramp"} 0.000000
+orch_gateway_queue_wait_reason_seconds_total{pod="engine-0",reason="kv"} 0.704123
+orch_gateway_queue_wait_reason_seconds_total{pod="engine-0",reason="prefill"} 0.000000
+orch_gateway_queue_wait_reason_seconds_total{pod="engine-0",reason="behind"} 0.058814
+# HELP orch_capacity_lease_total Capacity lease transitions by the state entered
+# TYPE orch_capacity_lease_total counter
+orch_capacity_lease_total{state="reserved"} 3700
+orch_capacity_lease_total{state="admitted"} 0
+orch_capacity_lease_total{state="in_flight"} 3684
+orch_capacity_lease_total{state="released"} 3700
+orch_capacity_lease_total{state="expired"} 0
+# HELP orch_capacity_reserved_tokens Tokens held by leases not yet in flight (reserved plus admitted)
+# TYPE orch_capacity_reserved_tokens gauge
+orch_capacity_reserved_tokens{pod="engine-0"} 0
+orch_capacity_reserved_tokens{pod="gpu-0"} 0
+# HELP orch_capacity_inflight_tokens Tokens held by requests now generating. A TTL never reclaims these
+# TYPE orch_capacity_inflight_tokens gauge
+orch_capacity_inflight_tokens{pod="engine-0"} 0
+orch_capacity_inflight_tokens{pod="gpu-0"} 0
+# TYPE orch_dispatch_total counter
+orch_dispatch_total{pod="engine-0",routing="kv"} 1842
+# HELP orch_dispatch_warm_total Dispatches to a worker that should already hold part of the prompt
+# TYPE orch_dispatch_warm_total counter
+orch_dispatch_warm_total 1799
+# TYPE orch_cancelled_total counter
+orch_cancelled_total{stage="queue"} 0
+orch_cancelled_total{stage="engine"} 148
+# TYPE orch_deadline_violations_total counter
+orch_deadline_violations_total 0
+# TYPE orch_worker_restarts_total counter
+orch_worker_restarts_total 0
+# HELP orch_slo_gate_closed 1 while background work is refused because live users miss their TTFT target
+# TYPE orch_slo_gate_closed gauge
+orch_slo_gate_closed 0
+# HELP orch_live_ttft_p95_seconds p95 over the last minute, live users only. NaN with fewer than 30 answers
+# TYPE orch_live_ttft_p95_seconds gauge
+orch_live_ttft_p95_seconds 0.8090265249998083
+# TYPE orch_ttft_target_seconds gauge
+orch_ttft_target_seconds 1.793
+# HELP orch_output_tokens_total Output tokens callers allowed (asked), the gateway reserved (held) and the engine wrote (used)
+# TYPE orch_output_tokens_total counter
+orch_output_tokens_total{kind="asked"} 1729536
+orch_output_tokens_total{kind="held"} 785981
+orch_output_tokens_total{kind="used"} 166977
+# TYPE orch_reserve_overrun_total counter
+orch_reserve_overrun_total 84
+# HELP orch_prefix_tokens_total Prompt tokens we expected the engine to have cached, that it had cached, and in total
+# TYPE orch_prefix_tokens_total counter
+orch_prefix_tokens_total{kind="expected"} 3239168
+orch_prefix_tokens_total{kind="cached"} 3510208
+orch_prefix_tokens_total{kind="prompt"} 4109246
+# TYPE orch_prefix_ghost_tokens_total counter
+orch_prefix_ghost_tokens_total 0
+# TYPE orch_prefix_index_tokens gauge
+# TYPE orch_worker_generation gauge
+orch_prefix_index_tokens{pod="engine-0"} 152576
+orch_worker_generation{pod="engine-0"} 0
+# TYPE orch_tpot_seconds histogram
+orch_tpot_seconds_bucket{le="0.0005"} 10
+orch_tpot_seconds_bucket{le="0.001"} 10
+orch_tpot_seconds_bucket{le="0.0025"} 10
+orch_tpot_seconds_bucket{le="0.005"} 11
+orch_tpot_seconds_bucket{le="0.01"} 46
+orch_tpot_seconds_bucket{le="0.025"} 579
+orch_tpot_seconds_bucket{le="0.05"} 1373
+orch_tpot_seconds_bucket{le="0.1"} 1689
+orch_tpot_seconds_bucket{le="0.25"} 1689
+orch_tpot_seconds_bucket{le="0.5"} 1689
+orch_tpot_seconds_bucket{le="1.0"} 1689
+orch_tpot_seconds_bucket{le="2.5"} 1689
+orch_tpot_seconds_bucket{le="5.0"} 1689
+orch_tpot_seconds_bucket{le="10.0"} 1689
+orch_tpot_seconds_bucket{le="+Inf"} 1689
+orch_tpot_seconds_sum 57.43442736608002
+orch_tpot_seconds_count 1689
+# TYPE orch_ttlc_seconds histogram
+orch_ttlc_seconds_bucket{le="0.25"} 0
+orch_ttlc_seconds_bucket{le="0.5"} 14
+orch_ttlc_seconds_bucket{le="1.0"} 142
+orch_ttlc_seconds_bucket{le="2.5"} 1106
+orch_ttlc_seconds_bucket{le="5.0"} 1331
+orch_ttlc_seconds_bucket{le="10.0"} 1506
+orch_ttlc_seconds_bucket{le="15.0"} 1565
+orch_ttlc_seconds_bucket{le="30.0"} 1618
+orch_ttlc_seconds_bucket{le="60.0"} 1689
+orch_ttlc_seconds_bucket{le="120.0"} 1689
+orch_ttlc_seconds_bucket{le="+Inf"} 1689
+orch_ttlc_seconds_sum 8901.480371914004
+orch_ttlc_seconds_count 1689
