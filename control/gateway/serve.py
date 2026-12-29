@@ -330,6 +330,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             payload = None
         if not isinstance(payload, dict):
+            METRICS.inc_guard_refused("bad_json")
             self._json(400, {"error": {"type": "invalid_request_error", "code": "bad_json",
                                        "message": "the body must be a JSON object"}})
             return

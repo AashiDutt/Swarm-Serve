@@ -136,7 +136,7 @@ One full run took 6 to 7 minutes in the first session. A change of engine settin
 |---|---|
 | 1 | Done. The memory values are those of the rented card. |
 | 2 | Overflow code done (C5), and tested with a stub remote server. The live Modal test is A6. |
-| 3 | Guardrail counter and rules script done, and tested on stub engines. The GPU test is A1. |
+| 3 | Guardrail counter (first half of C2) and rules script (first half of C7) done, and tested on stub engines. The GPU test is A1. |
 | 4 to 8 | Not started |
 
 Found in Part 3:

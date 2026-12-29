@@ -48,7 +48,7 @@ DASHBOARDS: dict[str, tuple[str, list]] = {
                                (_rate("orch_completed_total"), "completed")]),
         ("Refused, by reason", "reqps", [(_rate("orch_shed_total", "reason, code"),
                                           "{{code}} {{reason}}"),
-                                         (_rate("orch_guard_refused_total", "reason"),
+                                         (_rate("orch_guard_rejected_total", "reason"),
                                           "guardrail {{reason}}")]),
         ("Requests waiting in the gateway", "short",
          [("sum(orch_gateway_queue_depth)", "waiting")]),

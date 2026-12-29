@@ -127,9 +127,15 @@ class Rules:
             arrived = metric(GATEWAY, "orch_requests_total")
             got = post(change)
             arrived = metric(GATEWAY, "orch_requests_total") - arrived
-            counted = metric(GATEWAY, "orch_guard_refused_total", reason=reason)
+            counted = metric(GATEWAY, "orch_guard_rejected_total", reason=reason)
             self.proof.check(f"Guardrail {reason}", got == (400, reason) and not arrived and counted == 1,
                              f"{got[0]} {got[1]}; {arrived:g} calls reached admission")
+
+        got = httpx.post(f"{GATEWAY}/v1/chat/completions", content=b"{not json", timeout=30)
+        code = (got.json().get("error") or {}).get("code")
+        counted = metric(GATEWAY, "orch_guard_rejected_total", reason="bad_json")
+        self.proof.check("Guardrail bad_json", (got.status_code, code, counted) == (400, "bad_json", 1),
+                         f"{got.status_code} {code}")
 
     def at_the_door(self) -> None:
         self.refused("A request that cannot fit the context window is refused", "over_model_len",

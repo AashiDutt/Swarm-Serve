@@ -108,5 +108,5 @@ def test_guardrail_refusals_are_counted_apart_from_admission() -> None:
     metrics = Metrics()
     metrics.inc_guard_refused("empty_prompt")
     page = metrics.render()
-    assert 'orch_guard_refused_total{reason="empty_prompt"} 1' in page
+    assert 'orch_guard_rejected_total{reason="empty_prompt"} 1' in page
     assert "orch_requests_total 0" in page

@@ -483,10 +483,10 @@ class Metrics:
             lines.append('orch_shed_total{reason="no_eligible_pod",code="503"} 0')
         for (reason, code), n in sorted(self.shed_total.items()):
             lines.append(f'orch_shed_total{{reason="{reason}",code="{code}"}} {n}')
-        lines += ["# HELP orch_guard_refused_total Refused before admission. Not in orch_requests_total",
-                  "# TYPE orch_guard_refused_total counter"]
+        lines += ["# HELP orch_guard_rejected_total Refused before admission. Not in orch_requests_total",
+                  "# TYPE orch_guard_rejected_total counter"]
         for reason, n in sorted(self.guard_refused_total.items()):
-            lines.append(f'orch_guard_refused_total{{reason="{reason}"}} {n}')
+            lines.append(f'orch_guard_rejected_total{{reason="{reason}"}} {n}')
         lines += [
             "# TYPE orch_pick_total counter",
             f"orch_pick_total {self.pick_total}",

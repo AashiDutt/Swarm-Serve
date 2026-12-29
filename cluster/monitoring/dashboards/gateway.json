@@ -113,7 +113,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (reason) (rate(orch_guard_refused_total[30s]))",
+          "expr": "sum by (reason) (rate(orch_guard_rejected_total[30s]))",
           "legendFormat": "guardrail {{reason}}",
           "datasource": {
             "type": "prometheus",
