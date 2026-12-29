@@ -98,7 +98,7 @@ could not be compared with the 15 old ones.
 
 **3.1 [box]** Start the dashboards first. The alerts need Prometheus from the start.
 
-    docker compose -f cluster/monitoring/docker-compose.yml --profile gpu up -d
+    sudo docker compose -f cluster/monitoring/docker-compose.yml --profile gpu up -d
 
 To see them, open a second terminal on the **[laptop]**, then
 http://127.0.0.1:3000 for the dashboards and http://127.0.0.1:9090/alerts.
@@ -128,9 +128,14 @@ If it stops, give the same command again. Finished parts are kept. A line with
 **3.3 [box]** Optional: Locust, while no run is active. One shell for each command.
 
     bash cluster/scripts/box.sh serve constrained
-    make locust
+    mkdir -p results/locust && pip install -q -r requirements-load.txt
+    python -m locust -f app/locustfile.py --web-host 127.0.0.1 --autostart -u 40 -r 4 -t 5m \
+      --html results/locust/run.html --csv results/locust/run
 
-On the **[laptop]**, then http://127.0.0.1:8089. Use 40 users, 4 new users each second.
+Set `ORCH_TTFT_TARGET_S` and `ORCH_PREFILL_TOKENS_PER_S` in the first shell to
+the values of the runs, or the gateway uses its own.
+
+On the **[laptop]**, then http://127.0.0.1:8089.
 
     source .env && ssh -i "$LAMBDA_SSH_KEY" -N -L 8089:127.0.0.1:8089 "$LAMBDA"
 

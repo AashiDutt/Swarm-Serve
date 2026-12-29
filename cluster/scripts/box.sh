@@ -84,7 +84,7 @@ case "${1:-}" in
     python -m benchmarks.alerts_seen --output results/alerts.json || true
     cp cluster/pins.toml cluster/profiles.toml results/
     cd results
-    tar -czf session2.tar.gz $(ls -d smoke rules followup-runs followup v2 hami alerts.json pins.toml profiles.toml 2>/dev/null)
+    tar -czf session2.tar.gz $(ls -d smoke rules followup-runs followup v2 hami locust alerts.json pins.toml profiles.toml 2>/dev/null)
     echo "Copy this file to the laptop: results/session2.tar.gz ($(du -h session2.tar.gz | cut -f1))" ;;
   serve)
     exec python -m benchmarks.serve --profile "${2:-normal}" ;;
