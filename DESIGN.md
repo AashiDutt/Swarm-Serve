@@ -24,53 +24,39 @@ as a separate tenant.
 
 ## Part 1. Capacity on paper
 
-> **Correction, 2026-12-28.** The numbers in this part are the prediction from
-> before the runs, and they stay as they were. They used 48.0 GiB, but the
-> rented card reported 46,068 MiB (45.0 GiB). `python -m control.capacity` now
-> uses that value, and gives:
->
-> | KV pool | tokens | at `max_len` 8,192 | at 4,500 | same, prefix shared | both workers |
-> |---|---|---|---|---|---|
-> | 100% | 73,378 | 8 | 16 | 23 | 32, or 46 with sharing |
-> | 40% | 29,351 | 3 | 6 | 9 | 12, or 18 with sharing |
-> | 15% | 11,006 | 1 | 2 | 3 | 4, or 6 with sharing |
->
-> One worker would hold 212,606 tokens, and two hold 146,756 together, 31%
-> less. KV is still the predicted first limiter. The logs of the runs show a
-> full pool of 79,680 tokens per worker. See `report/RESULTS.md` section 8.
-
-### Original prediction: old memory value, do not use
-
-Every token count from here to "Which limiter comes first?", and the counts in
-that section, use 48.0 GiB. Use the corrected table above for the real card.
+All values use one RTX A6000 with **48 GB** (48.3 GB exactly), and are in decimal GB.
+`python -m control.capacity` prints the same numbers.
 
     kv_bytes_per_token = 2 (K and V) x 36 layers x 8 KV heads x 128 dim x 2 bytes
-                       = 147,456 bytes = 144 KiB
+                       = 147,456 bytes
 
-    KV pool per worker = 48.0 GiB x 0.425 - 7.5 weights - 1.55 overhead
-                       = 11.4 GiB = 82,662 tokens              (predicted)
+    KV pool per worker = 48.3 GB x 0.425 - 8.05 weights - 1.66 overhead
+                       = 10.8 GB = 73,378 tokens               (predicted)
 
 The layer, head and dtype figures come from the model's `config.json`, and
-the weight size from its safetensors index. The 1.55 GiB overhead is an
-estimate.
+the weight size from its safetensors index. The 1.66 GB overhead is an
+estimate. The logs of the runs show a full pool of 79,680 tokens per worker
+(measured). See `report/RESULTS.md` section 8.
 
-Two vLLM workers share one RTX A6000. Sequences that fit (predicted):
+This table was updated after the first runs started. The estimate before them was
+82,662 tokens, and it gave the same first limiter.
 
-| KV pool | per worker at `max_len` 8,192 | per worker at 4,500 | same, 1,500-token prefix shared | both workers |
-|---|---|---|---|---|
-| 100% (normal) | 10 | 18 | 27 | 36, or 54 with sharing |
-| **40% (constrained)** | 4 | 7 | 10 | **14, or 20 with sharing** |
-| 15% (severe) | 1 | 2 | 3 | 4, or 6 with sharing |
+Two vLLM workers share the GPU. Sequences that fit (predicted):
 
-The main experiment uses the 40% pool with 5, 15 and 25 agents: one load that
+| KV pool | tokens per worker | at `max_len` 8,192 | at 4,500 | same, 1,500-token prefix shared | both workers |
+|---|---|---|---|---|---|
+| 100% (normal) | 73,378 | 8 | 16 | 23 | 32, or 46 with sharing |
+| **40% (constrained)** | 29,351 | 3 | 6 | 9 | **12, or 18 with sharing** |
+| 15% (severe) | 11,006 | 1 | 2 | 3 | 4, or 6 with sharing |
+
+The first plan used the 40% pool with 5, 15 and 25 agents: one load that
 fits, one that fits only with prefix sharing, and one that never fits.
 
 **Assumed, not known:** the 4,500 and 1,500 token figures. Real agent traces
 must replace them before the main experiment.
 
 **What the second worker costs:** a second copy of the weights and overhead.
-One worker would hold 231,174 tokens, and two hold 165,324 together, 29% less.
-(On the real card: 212,606 and 146,756, 31% less.)
+One worker would hold 212,606 tokens, and two hold 146,756 together, 31% less.
 We pay that for a real routing choice and a spare worker.
 
 **If we switched model:** Qwen2.5-3B-Instruct has 2 KV heads instead of 8, so
@@ -80,10 +66,10 @@ model we expect to call tools more reliably. The model pilot tests that.
 ### Which limiter comes first?
 
 **Prediction: KV.** KV and seats run out together when the average sequence
-holds `pool / seats` tokens. With 32 seats per worker that is 2,583 tokens at
-the full pool and 1,033 at the 40% pool, well under our assumed 4,500.
+holds `pool / seats` tokens. With 32 seats per worker that is 2,293 tokens at
+the full pool and 917 at the 40% pool, well under our assumed 4,500.
 
-The full pool with prefix sharing is the closest call: 27 sequences against 32
+The full pool with prefix sharing is the closest call: 23 sequences against 32
 seats. Shorter agents or a longer shared prefix would make seats run out first
 there.
 

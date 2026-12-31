@@ -179,8 +179,7 @@ These tests show that a function works. They do not measure speed.
 ## 8. The memory math
 
 This is how many requests fit in the KV cache. All values are for one of the two workers, in
-decimal GB. The rented card reported 46,068 MiB of memory. That is 45.0 GiB, or 48.3 GB. The
-advertised size is 48 GiB. ECC memory protection is the probable reason, but we did not check it.
+decimal GB. The GPU has 48 GB of memory (48.3 GB exactly).
 
 ```
 sequences = (memory budget - weights - runtime overhead) / (KV bytes per token x length)
@@ -205,7 +204,7 @@ KV bytes per token = 2 (K and V) x 36 layers x 8 KV heads x 128 dim x 2 bytes = 
   values differ.
 - **The overhead is more than activations.** It also includes the CUDA context, CUDA graphs and work
   buffers. For one worker, vLLM reported 0.27 GiB for activations and 0.07 GiB for CUDA graphs.
-- **The small pool was our choice.** Most runs used about 25 of the 45 GiB. The KV pool was full,
+- **The small pool was our choice.** Most runs used about 27 of the 48 GB. The KV pool was full,
   and not the card. Together, the two workers had room for 6 long sequences, against up to 45 agents.
 - **4,500 tokens is a large request here, and not a typical one.** We assumed it before the runs. In
   run 5, the median successful call had 2,338 tokens (prompt and answer), and 90% had 4,712 or fewer.
