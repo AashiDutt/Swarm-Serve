@@ -47,12 +47,13 @@ KV for one worker = 48.3 GB x 0.425 - 8.05 weights - 1.66 overhead = 10.8 GB = 7
 | KV pool | Tokens per worker | Agents at 8,192 tokens | Agents at 4,500 tokens | Both workers, at 4,500 |
 |---|---|---|---|---|
 | 100% (predicted) | 73,378 | 8 | 16 | 32 |
-| 100% (measured) | 79,680 | 9 | 17 | 34 |
+| 100% (measured by vLLM) | 79,680 | 9 | 17 | 34 |
 | **40%, used in most runs (measured)** | **30,464** | **3** | **6** | **12** |
 
 - **We made the pool small on purpose:** at 40%, KV is scarce, so we can see if the gateway protects it.
 - **The prediction was correct for teams of 5 with the rules off:** KV was 100% full in run 3. With the rules on, KV had free room and the
   compute was the next limit.
+- **The runs with the full pool (21 and 22) used 76,288 tokens:** we set the pool from the first measurement, which was a little smaller.
 - **The prediction was a little low:** the real overhead was about 0.3 to 0.8 GB, and not 1.66 GB.
 - **The first estimate, before the runs, was 82,662 tokens:** it gave the same first limit.
 
@@ -62,7 +63,7 @@ KV for one worker = 48.3 GB x 0.425 - 8.05 weights - 1.66 overhead = 10.8 GB = 7
 
 | Decision | Why | The cost |
 |---|---|---|
-| **Two vLLM workers on one GPU** | To build and test routing and gateway controls, and the failure of one worker | A second copy of the weights, so 31% less KV. Two workers were not faster than one |
+| **Two vLLM workers on one GPU** | To build and test routing and gateway controls, and the failure of one worker | A second copy of the weights, so 26% less KV (predicted: 31%). Two workers were not faster than one |
 | **Our own gateway** | The decision needs the free KV and the prefix cache of each worker | One process, so it is a single point of failure |
 | **No prefill/decode split** | On one GPU, a split adds a KV transfer and no compute | We cannot scale the two stages separately |
 | **Qwen3-4B** | It calls tools, and two copies fit | It solves few of the larger tasks |
