@@ -5,7 +5,8 @@ SwarmServe decides which work enters the GPU, where it runs and when, and it add
 
 Numbers are **measured** on one RTX A6000, unless the text says **predicted**. All results are in
 [RESULTS.md](report/RESULTS.md) (runs 1 to 15) and [RESULTS2.md](report/RESULTS2.md) (runs 21 to 25, V2, HAMi, Locust).
-"Rules on" is the gateway with all its controls. "Rules off" is a plain proxy with round robin.
+"Rules on" is the gateway with all its controls. "Rules off" is a plain proxy with round robin. The **full system** is the rules on, and a team size
+that follows the load (1 to 5 agents for each task, about 2 on average).
 
 | Part | Question |
 |---|---|

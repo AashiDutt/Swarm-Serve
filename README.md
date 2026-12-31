@@ -5,6 +5,13 @@ agent work enters the GPU, which worker runs it and when, and it refuses work th
 **28 agent runs** with graded coding tasks on the GPU, and separate tests of the queue, failures, HAMi and Locust load. The
 results that did not help are here too.
 
+**Three terms that this page uses:**
+
+- **Gateway rules:** the checks between the agents and vLLM. They refuse work that cannot finish, reserve KV memory, hold requests in a queue, and send each
+  agent to the worker that has its prompt in the cache.
+- **Full system:** the gateway rules are on, **and** the number of agents for each task follows the load (1 to 5, about 2 on average).
+- **Rules off:** the comparison. Each request goes directly to a vLLM worker, in turn, and the number of agents is fixed.
+
 > **Main result, about two times more solved tasks on the same GPU, without agents that repeat the same work:** when 5 agents tried the
 > same small task, they solved 16 and 16 tasks. The full system, with about 2 agents for each task, solved 31 and 34. Most of this gain
 > comes from the smaller teams, and not from the gateway rules.
@@ -17,13 +24,11 @@ results that did not help are here too.
 **What the video shows:** two recorded runs, one after the other on the same GPU, played side by side ([video, 32 s](replay/runs-3-and-5.mp4)).
 In both runs, nine teams of agents work through the same task list at the same time. Each column of dots is one team, and each dot is one agent.
 
-| | Left: run 3, no control | Right: run 5, full system |
+| | Left: run 3, rules off | Right: run 5, full system |
 |---|---|---|
 | **Agents for each task** | Always 5. All 5 try the **same** task alone, and the first one to finish stops the others | 1 to 5, about 2 on average. It starts fewer agents when the GPU is busy |
-| **Gateway controls** | Off. Each request goes directly to a worker, in turn | On. The gateway checks each request, reserves KV memory, holds it in a queue if there is no room, and sends the agent to the worker that has its prompt in the cache |
+| **Gateway rules** | Off. Each request goes directly to a worker, in turn | On. The gateway checks each request, reserves KV memory, holds it in a queue if there is no room, and sends the agent to the worker that has its prompt in the cache |
 | **Result** | 16 tasks solved, 34 requests stopped partway by vLLM | 31 tasks solved, 0 requests stopped. The gateway refused 51 background requests |
-
-So "full system" means both changes together: the gateway controls **and** the team size that follows the load.
 
 Final project for *Inference Engineering and System Design* (Maven). Track B: a tool-using agent.
 
@@ -71,7 +76,7 @@ The layers are the same as in the picture. "Measured" is what the GPU runs showe
 | | [Divided work and an adaptive scheduler (V2)](app/collaborate.py) | Agents do different parts, and a new agent starts only when the GPU has room | 20% fewer tokens, and 4 and 8 tasks solved, against 0 and 4. Much noise |
 | **2. Gateway** | [Guardrails](app/guardrails.py) | A bad request must not use GPU time | Correct in the rule tests. No agent sent a bad request in the runs |
 | | [Admission control](control/gateway/admission.py) | Refuse early what cannot finish in time, and stop background work first | Live users were protected, but background users starved: 14 of 3,339 calls answered in the Locust test |
-| | [KV reservation](control/gateway/reserve.py) | Keep room for the prompt and the expected answer before vLLM gets the request | With the other gateway controls, 34 preemptions became 0 (runs 3 and 11) |
+| | [KV reservation](control/gateway/reserve.py) | Keep room for the prompt and the expected answer before vLLM gets the request | With the other gateway rules, 34 preemptions became 0 (runs 3 and 11) |
 | | [Prefix-aware routing, then power of two choices](control/router/router.py) | An agent goes back to the worker that has its prompt in the cache, unless that worker is too busy | Cache share 68% to 86%. No clear gain in solved tasks (runs 7 and 5) |
 | | [Priority and deadline queue](control/gateway/workerqueue.py) | Live work and urgent steps go first | Correct order in 5 of 5 tries. No clear gain in solved tasks (runs 10 and 5) |
 | | [Slow start after a restart](control/gateway/admission.py) | Protect a new worker from a sudden load | **It made the wait longer,** so it is off |
@@ -92,7 +97,7 @@ vLLM still owns batching, KV blocks and preemption. The gateway only decides wha
 
 ## 4. The experiments
 
-"Rules" are the gateway rules: admission, queue, KV reservation and prefix-first routing. The wait is the p95 time to the first token for live users.
+The wait is the p95 time to the first token for live users.
 
 ### Session 1: teams that race on the same task
 
