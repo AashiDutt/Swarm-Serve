@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>SwarmServe run replay</title>
+<meta name="claude:search" content="A replay of recorded GPU runs, side by side. Press play to watch coding agents send requests, wait at a gateway, fill the KV memory of two vLLM workers and solve tasks. It has a timeline, speed control and two comparisons. Also known as an inference trace player or event replay.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#F6F8F5,#121A18);--ink:light-dark(#16211F,#F1F5F2);--soft:light-dark(#46524F,#B4C1BC);--tint:light-dark(#E5EBE6,#20302C);--line:light-dark(#B9C4BD,#455751);--wait:light-dark(#D9540B,#FF8A4C);--write:light-dark(#1D63C4,#6FA8F5)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:28px 20px 56px}
+h1{font-size:clamp(30px,4.4vw,44px);line-height:1.08;margin:0 0 10px;letter-spacing:-.01em}
+h2{font-size:22px;line-height:1.2;margin:0}h3{font-size:16px;margin:0}p{margin:0}
+.lead{color:var(--soft);max-width:68ch}
+.pick{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 6px}
+button{font-family:inherit;font-size:16px;font-weight:600;line-height:1.2;min-height:44px;padding:8px 16px;border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:4px;cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--write);outline-offset:2px}
+#play{background:var(--write);border-color:var(--write);color:var(--bg);min-width:96px}
+.note{color:var(--soft);font-size:15px;min-height:3em;max-width:80ch}
+.bar{position:sticky;top:0;z-index:2;background:var(--bg);border-block:1px solid var(--line);padding:10px 0;margin:10px 0 20px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+.bar input{flex:1 1 220px;height:44px;accent-color:var(--write);margin:0}
+#clock{font-weight:700;font-variant-numeric:tabular-nums;width:7.5em}
+.speed{display:flex;gap:4px}.speed button{padding:8px 10px;min-width:48px}
+.key{display:flex;flex-wrap:wrap;gap:6px 22px;color:var(--soft);font-size:15px;margin-bottom:18px}.key span{display:inline-flex;align-items:center;gap:8px}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px}
+i{display:block;width:13px;height:13px;border-radius:50%;flex:none;border:2px solid var(--line)}
+i.g{border-color:var(--wait)}i.w{background:var(--wait);border-color:var(--wait)}i.d{background:var(--write);border-color:var(--write)}
+.sum{color:var(--soft);font-size:15px;margin:2px 0 14px}
+.teams{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:4px;text-align:center;font-size:13px;color:var(--soft);margin:6px 0 16px}
+.teams div{display:grid;justify-items:center;gap:4px;padding:6px 0;background:var(--tint)}.teams b{color:var(--ink);font-size:16px;line-height:1.1}
+.gate{border:2px solid var(--write);padding:10px 12px;margin-bottom:12px}
+.row{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.row b,.nums b{font-variant-numeric:tabular-nums}
+.dots{display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start;margin-top:8px;height:47px;overflow:hidden}
+.work{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.work>div{background:var(--tint);padding:10px 12px}.work p{font-size:14px;color:var(--soft)}
+.tank{height:26px;background:var(--bg);border:1px solid var(--line);margin:8px 0 4px;position:relative}.tank u{position:absolute;inset:0 auto 0 0;background:var(--ink)}
+.lost{font-size:14px;color:var(--soft);min-height:1.5em;margin:8px 0 12px}
+.nums{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;border-top:1px solid var(--line);padding-top:12px}
+.nums b{display:block;font-size:34px;line-height:1.05}.nums span{font-size:14px;line-height:1.3;display:block;color:var(--soft)}
+svg{display:block;width:100%;height:110px;margin-top:4px;cursor:pointer}.cap{font-size:14px;color:var(--soft);margin-top:16px}
+section{margin-top:40px}section h2{margin-bottom:10px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:8px 10px 8px 0;border-bottom:1px solid var(--line)}th{font-size:14px;color:var(--soft)}
+ul{margin:0;padding-left:20px;max-width:80ch}li{margin-bottom:6px}
+@media(max-width:1000px){.work .dots{height:81px}.lost{min-height:3em}}
+@media(min-width:641px) and (max-width:1000px){article h2{min-height:2.4em}}
+@media(max-width:640px){.two{grid-template-columns:minmax(0,1fr)}.nums b{font-size:26px}main{padding-inline:16px}}
+</style></head><body><main>
+<h1>Watch the agents fill one GPU</h1>
+<p class="lead">Nine teams of coding agents share two vLLM workers on one RTX A6000. This page replays recorded runs. Nothing is simulated.</p>
+<div class="pick" id="pairs"></div>
+<p class="note" id="why"></p>
+<div class="bar"><button id="play">Play</button><span id="clock"></span><input id="seek" type="range" min="0" step="0.5" aria-label="Time in the run"><div class="speed" id="speed"></div></div>
+<div class="pick" id="jumps" style="margin:0 0 16px"></div>
+<div class="key"><span><i class="g"></i>Waits at the gateway</span><span><i class="w"></i>In a worker, no first word yet</span><span><i class="d"></i>Writes the answer</span><span><i></i>No request now</span></div>
+<div class="two" id="panes"></div>
+<section><h2>The full results of these runs</h2><table id="totals"></table></section>
+<section><h2>How to read this page</h2><ul>
+<li>Every dot is one agent or one recorded request, at its recorded time. The clocks agree within 0.5 seconds.</li>
+<li>The KV memory and the stopped requests were read every 5 seconds. The page shows the last reading and does not guess between readings.</li>
+<li>"Stopped by vLLM" means that vLLM ran out of KV memory and stopped a request partway. It starts that request again later.</li>
+<li>When a call failed after 60 seconds, the log did not record its worker. The page shows such calls apart.</li>
+<li>The KV memory was limited to 40% of its normal size in all three runs, to reach the limit sooner.</li>
+<li>Each setup here is one run. Runs 3 and 5 were repeated, and gave 16 and 34 solved tasks.</li></ul></section>
+</main>
+<script>{
+const D=/*DATA*/null;
+const NAME={3:['Rules off, 5 agents for each task','Run 3'],5:['Full system, about 2 agents','Run 5'],11:['Rules on, 5 agents for each task','Run 11']};
+const PAIRS=[['3','5','Full system','Two things change here: the gateway rules are on, and each task has fewer agents. So the difference does not come from the gateway alone.'],
+['3','11','Gateway only','Only the gateway changes here (its rules and its routing). Both runs use 5 agents for each task. The memory does not fill, but the solved tasks are the same.']];
+const $=i=>document.getElementById(i),still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+let pair=0,t=0,speed=10,on=false,last=0,shown=[],end=0;
+const dot=(c,n=1)=>`<i class="${c}"></i>`.repeat(n);
+const at=(m,t)=>{let r=null;for(const x of m){if(x[0]>t)break;r=x}return r};
+// Where is a request at time t? g gateway, w in a worker, d writing, x worker not recorded
+const place=(r,t)=>{if(t<r[0]||t>=r[3])return'';if(r[7]===3)return'x';if(r[1]===null||t<r[1])return'g';return r[2]===null||t<r[2]?'w':'d'};
+const state=(k,t)=>{const run=D[k],s={agents:{},g:0,x:0,w:[[0,0],[0,0]],refused:0,failed:0,solved:0,team:Array(9).fill(0),wait:0};
+ for(const r of run.requests){if(r[0]>t)break;
+  const p=place(r,t);
+  if(!p){if(r[7]===2)s.refused++;if(r[7]===3)s.failed++;continue}
+  s.agents[r[5]+'-'+r[6]]=p==='x'?'w':p;
+  if(p!=='d')s.wait=Math.max(s.wait,t-r[0]);
+  if(p==='g')s.g++;else if(p==='x')s.x++;else s.w[r[4]][p==='w'?0:1]++}
+ for(const j of run.jobs)if(j[4]&&j[1]!==null&&j[1]<=t){s.solved++;s.team[j[2]]++}
+ s.mem=run.memory.map(m=>at(m,t)||[0,0,0,0,0]);s.stopped=s.mem[0][4]+s.mem[1][4];return s};
+const fuller=k=>D[k].memory[0].map((a,i)=>[a[0],Math.max(a[1],(D[k].memory[1][i]||a)[1])]);
+const chart=(k,el)=>{const w=el.clientWidth||500,X=v=>v/end*w,Y=v=>104-v*92,m=fuller(k);let d=`M${X(m[0][0])} 104`,y=null;
+ for(const[a,b]of m){if(y!==null)d+=`L${X(a).toFixed(1)} ${Y(y).toFixed(1)}`;d+=`L${X(a).toFixed(1)} ${Y(b).toFixed(1)}`;y=b}
+ d+=`L${X(m.at(-1)[0])} 104Z`;
+ el.innerHTML=`<path d="${d}" fill="var(--line)"/><line x1="0" x2="${w}" y1="12" y2="12" stroke="var(--wait)" stroke-width="2" stroke-dasharray="6 5"/><line x1="0" x2="${w}" y1="104" y2="104" stroke="var(--ink)"/><line class="head" y1="4" y2="108" stroke="var(--write)" stroke-width="3"/>`};
+const pane=k=>`<article data-k="${k}"><h2>${NAME[k][0]}</h2><p class="sum">${NAME[k][1]}</p>
+<h3>Nine teams and their solved tasks</h3><div class="teams"></div>
+<div class="gate"><div class="row"><h3>Gateway</h3><span>Waiting here: <b data-f="g"></b></span></div><div class="dots" data-f="gd"></div></div>
+<div class="work">${[0,1].map(w=>`<div><h3>vLLM worker ${'AB'[w]}</h3><div class="tank"><u></u></div><p>KV memory: <b data-f="kv${w}"></b></p><div class="dots" data-f="wd${w}"></div></div>`).join('')}</div>
+<p class="lost" data-f="x"></p>
+<div class="nums"><p><b data-f="solved"></b><span>tasks solved</span></p><p><b data-f="stopped"></b><span>stopped by vLLM</span></p><p><b data-f="refused"></b><span>refused by the gateway</span></p><p><b data-f="wait"></b><span>longest wait now</span></p></div>
+<p class="cap">KV memory of the fuller worker, up to 100%</p><svg role="img" aria-label="KV memory of the fuller worker over the run"></svg></article>`;
+const draw=()=>{$('clock').textContent=`${Math.floor(t/60)}:${String(Math.floor(t%60)).padStart(2,'0')} of ${Math.floor(end/60)}:${String(Math.floor(end%60)).padStart(2,'0')}`;$('seek').value=t;
+ for(const a of $('panes').children){const k=a.dataset.k,s=state(k,t),f=(n,v)=>a.querySelector(`[data-f=${n}]`).innerHTML=v;
+  a.querySelector('.teams').innerHTML=s.team.map((n,i)=>`<div title="Team ${i+1}">${[0,1,2,3,4].map(g=>dot(s.agents[i+'-'+g]||'')).join('')}<b>${n}</b></div>`).join('');
+  f('g',s.g);f('gd',dot('g',s.g));
+  a.querySelectorAll('.tank u').forEach((u,w)=>u.style.width=s.mem[w][1]*100+'%');
+  for(const w of[0,1]){f('kv'+w,Math.round(s.mem[w][1]*100)+'%');f('wd'+w,dot('w',s.w[w][0])+dot('d',s.w[w][1]))}
+  f('x',(s.x?`${s.x} more wait, and will fail (worker not recorded). `:'')+(s.failed?`${s.failed} failed after about 60 s.`:''));
+  f('solved',s.solved);f('stopped',s.stopped);f('refused',s.refused);f('wait',Math.round(s.wait)+' s');
+  const h=a.querySelector('.head'),x=t/end*(a.querySelector('svg').clientWidth||500);if(h){h.setAttribute('x1',x);h.setAttribute('x2',x)}}};
+const charts=()=>{for(const a of $('panes').children)chart(a.dataset.k,a.querySelector('svg'));draw()};
+const go=v=>{t=Math.max(0,Math.min(end,v));draw()};
+const run=v=>{on=v;$('play').textContent=v?'Pause':'Play';if(v){if(t>=end)t=0;last=performance.now();requestAnimationFrame(tick)}};
+let drawn=0;const tick=n=>{if(!on)return;t+=(n-last)/1000*speed;last=n;if(t>=end){t=end;run(false)}if(n-drawn>(still?500:60)||!on){drawn=n;draw()}if(on)requestAnimationFrame(tick)};
+const choose=p=>{pair=p;shown=PAIRS[p].slice(0,2);end=Math.max(...shown.map(k=>D[k].length));$('seek').max=end;$('why').textContent=PAIRS[p][3];
+ [...$('pairs').children].forEach((b,i)=>b.setAttribute('aria-pressed',i===p));$('panes').innerHTML=shown.map(pane).join('');
+ const m=fuller('3'),full=m.find(x=>x[1]>=.99)[0],W=D['3'].memory[0].map((a,i)=>[a[0],a[3]+(D['3'].memory[1][i]||a)[3]]),most=W.reduce((a,b)=>b[1]>a[1]?b:a);
+ $('jumps').innerHTML=[['Start',0],['Memory of run 3 is full',full],[`Most requests wait in the workers of run 3 (${most[1]})`,most[0]],['End',end]].map(j=>`<button data-t="${j[1]}">${j[0]}</button>`).join('');
+ const R=[['Tasks solved in time',x=>`${x.solved} of ${x.tried}`],['Requests stopped by vLLM',x=>x.stopped],['Highest KV memory',x=>Math.round(x.kv*100)+'%'],['Live p95 wait for the first word',x=>x.wait.toFixed(1)+' s'],['Tokens for each solved task',x=>x.tokens.toLocaleString('en')]];
+ $('totals').innerHTML=`<tr><th></th>${shown.map(k=>`<th>${NAME[k][1]}</th>`).join('')}</tr>`+R.map(([n,g])=>`<tr><td>${n}</td>${shown.map(k=>`<td><b>${g(D[k].total)}</b></td>`).join('')}</tr>`).join('');
+ charts()};
+$('pairs').innerHTML=PAIRS.map((p,i)=>`<button data-p="${i}">${p[2]}: runs ${p[0]} and ${p[1]}</button>`).join('');
+$('speed').innerHTML=[1,5,10,30].map(s=>`<button data-s="${s}" aria-pressed="${s===speed}">${s}×</button>`).join('');
+$('pairs').onclick=e=>{const b=e.target.closest('button');if(b)choose(+b.dataset.p)};
+$('jumps').onclick=e=>{const b=e.target.closest('button');if(b)go(+b.dataset.t)};
+$('speed').onclick=e=>{const b=e.target.closest('button');if(!b)return;speed=+b.dataset.s;[...$('speed').children].forEach(x=>x.setAttribute('aria-pressed',x===b))};
+$('play').onclick=()=>run(!on);$('seek').oninput=e=>go(+e.target.value);
+$('panes').onclick=e=>{const s=e.target.closest('svg');if(s){const r=s.getBoundingClientRect();go((e.clientX-r.left)/r.width*end)}};
+addEventListener('keydown',e=>{if(/BUTTON|INPUT/.test(e.target.tagName))return;if(e.key===' '){e.preventDefault();run(!on)}if(e.key==='ArrowRight')go(t+5);if(e.key==='ArrowLeft')go(t-5)});
+const sizes=new ResizeObserver(charts);choose(0);go(fuller('3').find(x=>x[1]>=.99)[0]);sizes.observe($('panes'));
+}</script></body></html>
