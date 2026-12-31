@@ -599,18 +599,26 @@ This is a plan, and not a measured result.
 
 ### Dashboards
 
-| The course asks for | Our dashboard (`cluster/monitoring/dashboards/`) |
-|---|---|
-| Cluster | `hardware.json` |
-| Success and failures | `success.json` |
-| Gateway, admission, sheds by reason | `gateway.json` |
-| Router | `routing.json` |
-| Queue depth by pod | `gateway.json`, "Our queue, for each worker" |
-| vLLM | `inference.json` |
-| Mooncake KV, or a hop store | None. No KV moved |
-| Pods, replicas, KEDA | None. The number of workers was fixed. Restarts are in `routing.json` |
+The definitions are in `cluster/monitoring/dashboards/`. The pictures are from the GPU runs.
 
-`agents.json` also shows the agents and their tasks.
+| The course asks for | Our dashboard | Runs 3 and 5 | Runs 21 to 25 | V2 |
+|---|---|---|---|---|
+| Cluster | `hardware.json` | [picture](plots/dashboards/runs-03-05/1-hardware.png) | [picture](plots/dashboards/runs-21-25/1-hardware.png) | [picture](plots/dashboards/v2-s1-s8/1-hardware.png) |
+| Success and failures | `success.json` | not built yet | [picture](plots/dashboards/runs-21-25/6-success.png) | [picture](plots/dashboards/v2-s1-s8/6-success.png) |
+| Gateway, admission, sheds by reason | `gateway.json` | [picture](plots/dashboards/runs-03-05/2-gateway.png) | [picture](plots/dashboards/runs-21-25/2-gateway.png) | [picture](plots/dashboards/v2-s1-s8/2-gateway.png) |
+| Router | `routing.json` | [picture](plots/dashboards/runs-03-05/3-routing.png) | [picture](plots/dashboards/runs-21-25/3-routing.png) | [picture](plots/dashboards/v2-s1-s8/3-routing.png) |
+| Queue depth by pod | `gateway.json`, "Our queue, for each worker" | total only | [picture](plots/dashboards/runs-21-25/2-gateway.png) | [picture](plots/dashboards/v2-s1-s8/2-gateway.png) |
+| vLLM | `inference.json` | [picture](plots/dashboards/runs-03-05/4-inference.png) | [picture](plots/dashboards/runs-21-25/4-inference.png) | [picture](plots/dashboards/v2-s1-s8/4-inference.png) |
+| Mooncake KV, or a hop store | None. No KV moved | | | |
+| Pods, replicas, KEDA | None. The number of workers was fixed. Restarts are in `routing.json` | | | |
+| Not asked: agents and their tasks | `agents.json` | [picture](plots/dashboards/runs-03-05/5-agents.png) | [picture](plots/dashboards/runs-21-25/5-agents.png) | [picture](plots/dashboards/v2-s1-s8/5-agents.png) |
+
+Run 3 (rules off) is on the left of each panel until 13:00, and run 5 (full system) is on the right. Preemptions and ghost tokens fall, and the cache hit rate
+rises. Run 5 also had fewer agents, so the change does not come from the gateway rules alone.
+
+![Routing and KV cache dashboard, run 3 and then run 5](plots/dashboards/runs-03-05/3-routing.png)
+
+All 30 pictures, with HAMi and Locust, are in [plots/dashboards/](plots/dashboards/README.md).
 
 ## Rules set before the run
 

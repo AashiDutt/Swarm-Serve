@@ -85,7 +85,7 @@ PYTHONPATH=. .venv/bin/python -m benchmarks.serve --stub
 |---|---|
 | [report/](report/) | Results of both sessions, with the raw tables |
 | [DESIGN.md](DESIGN.md) | Capacity, decisions, and the answers to the course questions |
-| [plots/](plots/) | Queue depth, KV with and without the prefix cache, and result charts. `python3 plots/make_plots.py` draws the first two |
+| [plots/](plots/) | Queue depth, KV with and without the prefix cache, result charts, and [30 dashboard screenshots](plots/dashboards/README.md). `python3 plots/make_plots.py` draws the first two |
 | [NEXT.md](NEXT.md) | The final plan, the architecture and what is left |
 | [RUNBOOK.md](RUNBOOK.md) | The steps of a GPU session |
 | [CONCEPTS.md](CONCEPTS.md), [STACK.md](STACK.md) | Background |
