@@ -1,93 +1,221 @@
-# SwarmServe
+# SwarmServe: many coding agents on one small GPU
 
-A control plane that lets many coding agents share **one small GPU**. It decides which agent work
-runs, where it runs and when, and it refuses work that the GPU cannot do in time.
+I built a control plane in front of vLLM that lets many coding agents share **one RTX A6000 (48 GB)**. It decides which
+agent work enters the GPU, which worker runs it and when, and it refuses work that cannot finish in time. I then ran
+**28 agent runs** with graded coding tasks on the GPU, and separate tests of the queue, failures, HAMi and Locust load. The
+results that did not help are here too.
 
-Final project for *Inference Engineering and System Design*. Track B: a tool-using agent.
+> **Main result, fewer agents and about two times more solved tasks on the same GPU:** Teams of 5 agents solved 16 and 16 tasks.
+> The full system, with about 2 agents for each task, solved 31 and 34. Small teams give most of this gain, and not the gateway rules.
 
-![Solved tasks and tokens of the eight V2 runs](report/images/v2.png)
+[![Run 3 and run 5 side by side: agents, gateway, KV memory and solved tasks](replay/runs-3-and-5.gif)](replay/runs-3-and-5.mp4)
 
-## Results
+*Two recorded GPU runs with the same tasks and arrival rate. Left: rules off, 5 agents for each task. Right: the full system.
+([Video, 32 s](replay/runs-3-and-5.mp4))*
 
-Measured on one RTX A6000 (Lambda, $1.09 an hour) with two vLLM 0.36.0 workers and
-Qwen3-4B-Instruct-2507, on 2026-12-28 and 2026-12-29.
+Final project for *Inference Engineering and System Design* (Maven). Track B: a tool-using agent.
 
-| Question | Answer |
-|---|---|
-| Does the full system beat a plain proxy on a full GPU? | Yes: 31 and 34 solved tasks, against 16 and 16. **Small teams give most of that gain**, and not the gateway rules. |
-| What do the gateway rules do? | They stop preemption and raise the cache hit rate (64% to 87%). They did not clearly solve more tasks. |
-| Is divided work with the adaptive scheduler better than one agent (V2)? | It solved 4 and 8 of 32, against 0 and 4, with 20% fewer tokens. The noise is large. Against one agent without the rules (5 of 32), the gain is small. |
-| Are five agents on the same work useful? | No. 2 of 32 solved, with 66% more tokens than one agent. |
-| What did not help? | The slow start after a restart, the 50/50 compute limit of HAMi, and a second worker on the same GPU. |
-| What is still wrong? | Background work can starve while live users are over their latency target. |
+## Contents
 
-All numbers, limits and mistakes: [first session](report/RESULTS.md), [second session](report/RESULTS2.md).
+1. [What the project is about](#1-what-the-project-is-about)
+2. [What I did](#2-what-i-did)
+3. [What I built](#3-what-i-built)
+4. [The experiments](#4-the-experiments)
+5. [What I found](#5-what-i-found)
+6. [What I learned](#6-what-i-learned)
+7. [Limits and next steps](#7-limits-and-next-steps)
 
-## How it works
+Reference: [Try it on a laptop](#try-it-on-a-laptop-no-gpu) · [Run it on a GPU](#run-it-on-a-gpu) ·
+[Repository layout](#repository-layout) · [Course questions](DESIGN.md#part-8-the-course-questions-with-scrapes)
 
-```
- coding agents ──► gateway :8080 ──► queue for each worker ──► vLLM A :8000 ┐
- task manager      guardrails        deadline, priority,       vLLM B :8001 ┴► one GPU
- task graph        admit             aging, KV and prefill
- adaptive          place             reservations
- scheduler            │
-                      └► 503 / 529 only: overflow decision (recorded, nothing is sent)
+## 1. What the project is about
 
- metrics from every layer ──► Prometheus ──► Grafana (6 dashboards), 4 alerts
- HAMi (k3s) limits the memory of each worker. It was tested alone, without the agents.
-```
+A coding agent does not send one question. It sends many model calls for one task, and each call contains the conversation
+so far. When many agents work at the same time, their prompts fill the KV memory of a small GPU. Then vLLM stops some
+requests and computes their prompts again later, so the GPU does the same work twice.
 
-| Part of the project | Code | Proof |
+The project asks: **how can many coding agents share one small GPU, so that it solves more tasks?**
+
+## 2. What I did
+
+1. **Calculated the memory first:** weights, KV bytes for each token, and how many agents fit ([DESIGN.md](DESIGN.md)).
+2. **Built the gateway:** admission, a queue for each worker, KV reservations and prefix-first routing. Each part can be turned off, so I
+   can measure it alone.
+3. **Built real traffic:** agents that fix bugs, add features and answer questions. Hidden tests grade each task.
+4. **Ran two GPU sessions:** 15 runs on 2026-12-28, then 13 runs and the separate tests on 2026-12-29.
+5. **Wrote the rule for the second experiment before its runs** ([plan](docs/SESSION2_PLAN.md)), and reported what failed.
+
+## 3. What I built
+
+![SwarmServe architecture: agents, gateway, two vLLM workers, KV pools, one GPU and monitoring](docs/images/architecture.png)
+
+| Part | What it does | Start here |
 |---|---|---|
-| 1. Capacity on paper | `control/capacity.py` | [DESIGN.md](DESIGN.md), [RESULTS.md](report/RESULTS.md) section 8 |
-| 2. Overflow | `control/router/overflow.py` | A1: decisions recorded up to the limit, nothing sent |
-| 3. Guardrails and admission | `app/guardrails.py`, `control/gateway/admission.py` | A1: every rule triggered on the GPU |
-| 4. Placement | `control/router/` | Runs 5 to 7, A1 (slow worker) |
-| 5. Queue | `control/gateway/workerqueue.py`, `reserve.py` | [part5_queue.ipynb](notebook/part5_queue.ipynb), A5 |
-| 6. Warm-up and failure | `control/router/warmup.py`, `benchmarks/followup.py` | A5 (ten restarts), A7 |
-| 7. Wiring | `control/gateway/serve.py`, `benchmarks/smoke.py` | 11 of 11 smoke checks on the GPU |
-| 8. Proof | `benchmarks/`, `cluster/monitoring/` | [The course questions](DESIGN.md#part-8-the-course-questions-with-scrapes), dashboards, alerts, Locust, 28 runs |
-| V2: divided work | `app/collaborate.py`, `app/tasks/larger/` | [RESULTS2.md](report/RESULTS2.md) section 2 |
+| Agents | Six tools, hidden tests, teams of 1 to 5 agents. The agent library is [tinyharness](https://github.com/anujdutt9/tinyharness) | [`app/harness/agent.py`](app/harness/agent.py) |
+| Divided work (V2) | A manager divides a task, a graph orders the parts, and a scheduler adds an agent only when the GPU has space | [`app/collaborate.py`](app/collaborate.py) |
+| Guardrails | Refuse a bad request before it reaches the GPU | [`app/guardrails.py`](app/guardrails.py) |
+| Admission | Token limit for each tenant, deadline check, and background work stops first when live users wait too long | [`control/gateway/admission.py`](control/gateway/admission.py) |
+| KV reservation | Reserve memory for the prompt and the expected answer before the request goes to vLLM | [`control/gateway/reserve.py`](control/gateway/reserve.py) |
+| Queue | Less time left goes first, and live work goes before background work | [`control/gateway/workerqueue.py`](control/gateway/workerqueue.py) |
+| Routing | Send an agent to the worker that already has its prompt in the cache, unless that worker is too busy | [`control/router/router.py`](control/router/router.py) |
+| Monitoring | Prometheus, six Grafana dashboards and four alerts | [`cluster/monitoring/`](cluster/monitoring/) |
 
-## Try it on a laptop
+vLLM still owns batching, KV blocks and preemption. The gateway only decides what enters, where and when.
 
-No GPU is necessary. Stub engines take the place of vLLM. **They show that the code works, and nothing about speed.**
+**The setup:** one RTX A6000 on Lambda ($1.09 an hour), two vLLM 0.36.0 workers on this GPU, and Qwen3-4B-Instruct-2507. Most runs use
+40% of the KV memory, so that memory is scarce.
 
-```bash
-make setup
-```
+## 4. The experiments
 
-```bash
-make smoke-stub
-```
+"Rules" are the gateway rules: admission, queue, KV reservation and prefix-first routing. The wait is the p95 time to the first token for live users.
 
-```bash
-make test
-```
+### Session 1: teams that race on the same task
 
-To watch one swarm in the browser, use two terminals:
+| Run | Setup | Solved / tried | Wait | Preemptions |
+|---|---|---|---|---|
+| 1 | One team only | 2 / 7 | 1.07 s | 0 |
+| 2 | 5 agents, rules off, one large worker | 18 / 40 | 11.64 s | 51 |
+| 3, 4 | 5 agents, rules off | **16 / 39, 16 / 37** | 14.44, 18.01 s | 34, 30 |
+| 5, 6 | **Full system:** rules on, adaptive team size | **31 / 63, 34 / 69** | 4.13, 2.54 s | 0, 0 |
+| 7 | Full system, round robin routing | 31 / 66 | 4.30 s | 0 |
+| 8 | Full system, no prefix cache | 24 / 60 | 3.64 s | 0 |
+| 9 | Full system, reserve the maximum answer | 27 / 63 | 5.77 s | 0 |
+| 10 | Full system, first come first served | 29 / 63 | 3.65 s | 0 |
+| 11 | 5 agents, rules on | 16 / 49 | 17.07 s | 0 |
+| 12 | 5 agents, rules off, 15% of the KV memory | 10 / 30 | 44.08 s | 37 |
+| 13 | 2 agents, rules off | 28 / 56 | 3.24 s | 8 |
+| 14 | 2 agents, rules on | 30 / 68 | 4.20 s | 0 |
+| 15 | 1 agent, rules off | 28 / 65 | 0.92 s | 0 |
 
-```bash
-PYTHONPATH=. .venv/bin/python -m benchmarks.serve --stub
-```
+### Session 2: the same tasks again
 
-```bash
-.venv/bin/pip install -r ui/requirements.txt && .venv/bin/streamlit run ui/app.py
-```
+There are no runs 16 to 20.
 
-## Run it on a GPU
+| Run | Setup | Solved / tried | Wait | Preemptions |
+|---|---|---|---|---|
+| 21 | 5 agents, rules off, full KV memory | 22 / 43 | 3.43 s | 5 |
+| 22 | 5 agents, rules on, full KV memory | 25 / 54 | 4.32 s | 0 |
+| 23 | Run 22 with one worker | 31 / 59 | 5.85 s | 0 |
+| 24, 25 | **1 agent, rules on** | **28 / 61, 34 / 62** | **0.88, 0.74 s** | 0, 0 |
 
-[RUNBOOK.md](RUNBOOK.md) has each step. On the box, `bash cluster/scripts/box.sh a` runs the main experiments.
+### Session 2: V2, 32 larger tasks and divided work
 
-## Files
+| Run | Setup | Solved of 32 | Tokens | Wait |
+|---|---|---|---|---|
+| S1 | One agent, rules off | 5 | 2.95 M | 3.86 s |
+| S2, S7 | One agent, rules on | 0, 4 | 2.66, 2.77 M | 3.28, 3.42 s |
+| S3 | Five agents on the same work, rules on | 2 | 4.52 M | 45.46 s |
+| S4 | Divided work, rules off | 6 | 3.19 M | 2.61 s |
+| S5 | Divided work, rules on | 4 | 3.34 M | 1.79 s |
+| S6, S8 | **Divided work, rules on, adaptive scheduler** | **4, 8** | **2.08, 2.28 M** | 1.61, 1.77 s |
 
-| File | Content |
+All tables, methods and mistakes: [session 1](report/RESULTS.md), [session 2](report/RESULTS2.md).
+
+## 5. What I found
+
+**1. Fewer agents solved about two times more tasks:** With 5 agents on each task, most of the work was repeated, and the agents filled the GPU.
+Runs 13 to 15, with one or two agents, solved 28 to 30 tasks with or without the rules. So small teams explain most of the gain.
+
+![Solved tasks and wait for each run of session 1](plots/summary.png)
+
+**2. The gateway rules protected the memory, but did not clearly solve more tasks:** With the rules off, up to 27 requests waited inside vLLM. With
+the rules on, almost all of them waited in the gateway (at most 3 inside vLLM), and no run had a preemption. Run 3 and run 11 both solved 16 tasks.
+
+![Requests that wait inside vLLM and in the gateway](plots/queue_depth.png)
+
+**3. The prefix cache removed most of the prompt work:** Without it, vLLM computed 1.54 million prompt tokens. With it, the number was 0.24 and
+0.27 million. Prefix-first routing raised the cache share from 68% (round robin) to 86% and 87%.
+
+![KV use and computed prompt tokens, with and without the prefix cache](plots/prefix_kv.png)
+
+**4. Divided work with the adaptive scheduler passed its rule, with much noise:** S6 and S8 solved 4 and 8 tasks, against 0 and 4 for one agent with the same rules, and
+used 20% fewer tokens. The same setup differed by 4 tasks between two runs. Against one agent without the rules (5 tasks), the gain is not proven.
+
+![Solved tasks and tokens of the eight V2 runs](plots/v2.png)
+
+**5. Live users were protected, and background users starved:** With 40 Locust users, 423 of 655 live calls got an answer, but only 14 of 3,339 background calls.
+Locust showed 0 failures, because it did not count a refusal as a failure.
+
+**6. Three things did not help:** A slow start after a worker returned made the wait longer (9.5 and 10.3 s, against 4.8 and 6.5 s). The 50/50 compute limit of HAMi
+did not protect a quiet user. A second worker on the same GPU was not faster than one.
+
+The Grafana and Locust screenshots of the runs: [plots/dashboards/](plots/dashboards/README.md).
+
+## 6. What I learned
+
+| Rule | Evidence |
 |---|---|
-| [report/](report/) | Results of both sessions, with the raw tables |
-| [DESIGN.md](DESIGN.md) | Capacity, decisions, and the answers to the course questions |
-| [plots/](plots/) | Queue depth, KV with and without the prefix cache, result charts, and [30 dashboard screenshots](plots/dashboards/README.md). `python3 plots/make_plots.py` draws the first two |
-| [NEXT.md](NEXT.md) | The final plan, the architecture and what is left |
-| [RUNBOOK.md](RUNBOOK.md) | The steps of a GPU session |
-| [CONCEPTS.md](CONCEPTS.md), [STACK.md](STACK.md) | Background |
+| Start one agent for each task, and add agents only when they help | Runs 3, 4, 11 against 13 to 15, 24, 25 |
+| Reserve KV memory before a request goes to vLLM | Up to 51 preemptions with the rules off, 0 with the rules on |
+| Send the agent to its cache, and do not move the cache | Cache share 68% to 86%. Only 8 of 632 steps changed worker in run 5 |
+| Give background work a small fixed share | 14 of 3,339 background calls answered |
+| Count refusals, and not only failures | 87% of the Locust calls were refused, and the page showed 0% failures |
+| Measure a protection before you keep it | The slow start made the wait longer |
 
-The raw files of each run (`results/`) are not in git.
+## 7. Limits and next steps
+
+- **Few repeats:** The main setups ran twice, and most others ran once. I do not claim statistical significance.
+- **A small model:** Qwen3-4B solves few of the larger tasks. A larger model could change each comparison.
+- **One GPU:** No KV moved between workers, and routing over many GPUs is not tested.
+- **Overflow is only a recorded decision:** Nothing was sent to another model.
+- **HAMi was tested alone:** the agents and the gateway were not part of that test.
+- **Next:** more seeds for V2, a small fixed share for background work, and a shared prefix index for more than one gateway.
+
+## Reference
+
+### Try it on a laptop (no GPU)
+
+You need Python 3.11 or later. Stub engines take the place of vLLM. **They show that the code works, and nothing about speed.**
+
+| Step | Command |
+|---|---|
+| 1. Install | `make setup && source .venv/bin/activate` |
+| 2. Send requests through the gateway to two stub engines | `make smoke-stub` |
+| 3. Run the tests (about 3 minutes) | `make test` |
+| 4. See the recorded GPU runs side by side | Open [`replay/index.html`](replay/index.html) from your clone in a browser |
+| 5. Draw the queue and KV plots again | `python3 plots/make_plots.py` (needs `matplotlib`) |
+
+To watch one team of agents in the browser, use two terminals:
+
+```bash
+source .venv/bin/activate && python -m benchmarks.serve --stub
+```
+
+```bash
+source .venv/bin/activate && pip install -r ui/requirements.txt && streamlit run ui/app.py
+```
+
+### Run it on a GPU
+
+[docs/RUNBOOK.md](docs/RUNBOOK.md) has each step, from the rental to the termination of the machine. The steps are for Lambda and one RTX A6000.
+Copy `.env.example` to `.env` and set the address and the SSH key path. On the machine, this command runs the main experiments of session 2:
+
+```bash
+bash cluster/scripts/box.sh a
+```
+
+### Repository layout
+
+```
+app/           the agents, their tasks and hidden tests, guardrails, Locust users
+control/       the gateway: admission, queue, KV reservation, routing, metrics
+cluster/       how the two vLLM workers start, monitoring, HAMi, setup scripts
+benchmarks/    one program for each experiment, and the report builder
+experiments/   the settings of every run
+metrics/gpu/   the last gateway metrics of each of the 28 runs
+notebook/      part5_queue.ipynb: the queue questions, from the saved metrics
+plots/         queue depth, KV, result charts and the dashboard screenshots
+replay/        the side-by-side replay of recorded runs, and the video
+report/        results of both sessions, with the tables
+docs/          the GPU runbook and the plan of session 2
+ui/            a page to watch one team of agents
+tests/         the tests, which need no GPU
+DESIGN.md      the memory math, the decisions, and the answers to the course questions
+```
+
+### Notes
+
+- **Raw run data** (`results/`) is too large for Git. The summaries, the last metrics of each run and the plot data are here. The notebook has its output saved, but you
+  need `results/` to run it again.
+- **Course code:** parts of `control/` and `cluster/` started from the course labs. [cluster/README.md](cluster/README.md) lists the files that my runs did not use.
+- **Other people's code:** the agents also work on copies of two open-source libraries, `mistune` and `sqlparse` (BSD-3-Clause). Their licenses are in `app/repos/`.

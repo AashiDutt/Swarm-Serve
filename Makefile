@@ -10,7 +10,7 @@ setup:
 	$(VENV)/bin/pip install -r requirements.txt
 	@echo
 	@echo "Laptop:  make test && make smoke-stub"
-	@echo "GPU box: see RUNBOOK.md"
+	@echo "GPU box: see docs/RUNBOOK.md"
 
 sync:
 	bash cluster/scripts/sync_to_lambda.sh

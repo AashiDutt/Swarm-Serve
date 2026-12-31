@@ -20,4 +20,4 @@ exec ssh -i "$LAMBDA_SSH_KEY" \
   -L 30080:127.0.0.1:30080 \
   -L 31495:127.0.0.1:31495 \
   -t "$LAMBDA" \
-  "mkdir -p ~/\${REMOTE_DIR:-tinyharness-lab}; cd ~/\${REMOTE_DIR:-tinyharness-lab}; exec bash -l"
+  "mkdir -p ~/\${REMOTE_DIR:-swarmserve}; cd ~/\${REMOTE_DIR:-swarmserve}; exec bash -l"

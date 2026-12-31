@@ -213,7 +213,7 @@ prefix affinity buys it no compute while still concentrating load on one
 worker. On a real engine the reuse is real. Whether it pays for the imbalance
 is the GPU question, and the stub cannot answer it in either direction.
 
-**`RUNBOOK.md`** holds the command sequence, laptop and box, phase by phase.
+**`docs/RUNBOOK.md`** holds the command sequence, laptop and box, phase by phase.
 The one step that had no command - turning the engine's measured KV pool into
 the profile pins - is now `cluster/scripts/calibrate_pins.py`. It reads
 `num_gpu_blocks` and `block_size` from each worker's own
@@ -231,7 +231,7 @@ directory of it. `sync_to_lambda.sh` copied `cluster/` alone, so `control/`,
 its virtual environment in `cluster/` and looked for `requirements.txt`
 there, which does not exist, so it would have stopped at "Could not open
 requirements file". Each one would have failed on the meter rather than on
-the laptop. All three now resolve the repository root, and `RUNBOOK.md`
+the laptop. All three now resolve the repository root, and `docs/RUNBOOK.md`
 marks every step `[laptop]`, `[box]` or `[your hands]`.
 
 424 tests pass.

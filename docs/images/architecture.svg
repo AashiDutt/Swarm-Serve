@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1610" height="676" viewBox="0 0 1610 676" font-family="-apple-system, 'Helvetica Neue', Arial, sans-serif"><title>SwarmServe architecture</title><defs><marker id="gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 1L8 5L1 9" fill="none" stroke="#808080" stroke-width="1.7"/></marker><marker id="green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 1L8 5L1 9" fill="none" stroke="#3f9c7e" stroke-width="1.7"/></marker><marker id="orange" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M1 1L8 5L1 9" fill="none" stroke="#cc5f3c" stroke-width="1.7"/></marker></defs><rect width="1610" height="676" fill="#fff"/><rect x="20" y="20" width="196" height="440" rx="12" fill="none" stroke="#d2d2d2" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="35" y="51" font-size="20" font-weight="600" fill="#111">1 · App</text>
+<rect x="240" y="20" width="716" height="440" rx="12" fill="none" stroke="#d2d2d2" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="255" y="51" font-size="20" font-weight="600" fill="#111">2 · Gateway</text>
+<rect x="980" y="20" width="196" height="440" rx="12" fill="none" stroke="#d2d2d2" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="995" y="51" font-size="20" font-weight="600" fill="#111">3 · Engine</text>
+<rect x="1200" y="20" width="196" height="440" rx="12" fill="none" stroke="#d2d2d2" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="1215" y="51" font-size="20" font-weight="600" fill="#111">4 · KV memory</text>
+<rect x="1420" y="20" width="170" height="440" rx="12" fill="none" stroke="#d2d2d2" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="1435" y="51" font-size="20" font-weight="600" fill="#111">5 · GPU</text>
+<rect x="34" y="185" width="168" height="100" rx="11" fill="#eeeeee" stroke="#9a9a9a" stroke-width="1.5"/>
+<text x="118.0" y="231.5" text-anchor="middle" font-size="21" font-weight="600" fill="#3a3a3a">Coding agents</text>
+<text x="118.0" y="256.5" text-anchor="middle" font-size="17" fill="#5a5a5a">Teams of 1 to 5</text>
+<rect x="254" y="185" width="136" height="100" rx="11" fill="#eeedfe" stroke="#8f87d8" stroke-width="1.5"/>
+<text x="322.0" y="231.5" text-anchor="middle" font-size="21" font-weight="600" fill="#3c3489">Guard</text>
+<text x="322.0" y="256.5" text-anchor="middle" font-size="17" fill="#534ab7">Valid request?</text>
+<rect x="420" y="185" width="136" height="100" rx="11" fill="#eeedfe" stroke="#8f87d8" stroke-width="1.5"/>
+<text x="488.0" y="221.0" text-anchor="middle" font-size="21" font-weight="600" fill="#3c3489">Admit</text>
+<text x="488.0" y="246.0" text-anchor="middle" font-size="17" fill="#534ab7">Room and</text>
+<text x="488.0" y="267.0" text-anchor="middle" font-size="17" fill="#534ab7">time for it?</text>
+<rect x="586" y="185" width="136" height="100" rx="11" fill="#eeedfe" stroke="#8f87d8" stroke-width="1.5"/>
+<text x="654.0" y="221.0" text-anchor="middle" font-size="21" font-weight="600" fill="#3c3489">Place</text>
+<text x="654.0" y="246.0" text-anchor="middle" font-size="17" fill="#534ab7">Which worker</text>
+<text x="654.0" y="267.0" text-anchor="middle" font-size="17" fill="#534ab7">has the cache?</text>
+<rect x="766" y="110" width="176" height="100" rx="11" fill="#eeedfe" stroke="#8f87d8" stroke-width="1.5"/>
+<text x="854.0" y="146.0" text-anchor="middle" font-size="21" font-weight="600" fill="#3c3489">Queue A</text>
+<text x="854.0" y="171.0" text-anchor="middle" font-size="17" fill="#534ab7">Live users first,</text>
+<text x="854.0" y="192.0" text-anchor="middle" font-size="17" fill="#534ab7">KV reserved</text>
+<rect x="766" y="260" width="176" height="100" rx="11" fill="#eeedfe" stroke="#8f87d8" stroke-width="1.5"/>
+<text x="854.0" y="296.0" text-anchor="middle" font-size="21" font-weight="600" fill="#3c3489">Queue B</text>
+<text x="854.0" y="321.0" text-anchor="middle" font-size="17" fill="#534ab7">Live users first,</text>
+<text x="854.0" y="342.0" text-anchor="middle" font-size="17" fill="#534ab7">KV reserved</text>
+<rect x="388" y="350" width="200" height="92" rx="11" fill="#eeedfe" stroke="#8f87d8" stroke-width="1.5"/>
+<text x="488.0" y="382.0" text-anchor="middle" font-size="21" font-weight="600" fill="#3c3489">Overflow decision</text>
+<text x="488.0" y="407.0" text-anchor="middle" font-size="17" fill="#534ab7">503 or 529 only.</text>
+<text x="488.0" y="428.0" text-anchor="middle" font-size="17" fill="#534ab7">Recorded, not sent</text>
+<rect x="994" y="110" width="168" height="100" rx="11" fill="#e4f3ed" stroke="#6aa892" stroke-width="1.5"/>
+<text x="1078.0" y="146.0" text-anchor="middle" font-size="21" font-weight="600" fill="#1d5140">vLLM worker A</text>
+<text x="1078.0" y="171.0" text-anchor="middle" font-size="17" fill="#2f6d58">Prefill, decode,</text>
+<text x="1078.0" y="192.0" text-anchor="middle" font-size="17" fill="#2f6d58">batching</text>
+<rect x="1214" y="110" width="168" height="100" rx="11" fill="#e4f3ed" stroke="#6aa892" stroke-width="1.5"/>
+<text x="1298.0" y="146.0" text-anchor="middle" font-size="21" font-weight="600" fill="#1d5140">KV pool A</text>
+<text x="1298.0" y="171.0" text-anchor="middle" font-size="17" fill="#2f6d58">Prefix cache,</text>
+<text x="1298.0" y="192.0" text-anchor="middle" font-size="17" fill="#2f6d58">paged blocks</text>
+<path d="M942 160H988" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<path d="M1162 160H1208" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<path d="M1382 160H1428" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<rect x="994" y="260" width="168" height="100" rx="11" fill="#e4f3ed" stroke="#6aa892" stroke-width="1.5"/>
+<text x="1078.0" y="296.0" text-anchor="middle" font-size="21" font-weight="600" fill="#1d5140">vLLM worker B</text>
+<text x="1078.0" y="321.0" text-anchor="middle" font-size="17" fill="#2f6d58">Prefill, decode,</text>
+<text x="1078.0" y="342.0" text-anchor="middle" font-size="17" fill="#2f6d58">batching</text>
+<rect x="1214" y="260" width="168" height="100" rx="11" fill="#e4f3ed" stroke="#6aa892" stroke-width="1.5"/>
+<text x="1298.0" y="296.0" text-anchor="middle" font-size="21" font-weight="600" fill="#1d5140">KV pool B</text>
+<text x="1298.0" y="321.0" text-anchor="middle" font-size="17" fill="#2f6d58">Prefix cache,</text>
+<text x="1298.0" y="342.0" text-anchor="middle" font-size="17" fill="#2f6d58">paged blocks</text>
+<path d="M942 310H988" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<path d="M1162 310H1208" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<path d="M1382 310H1428" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<rect x="1434" y="110" width="142" height="250" rx="11" fill="#eeeeee" stroke="#9a9a9a" stroke-width="1.5"/>
+<text x="1505.0" y="210.5" text-anchor="middle" font-size="21" font-weight="600" fill="#3a3a3a">RTX A6000</text>
+<text x="1505.0" y="235.5" text-anchor="middle" font-size="17" fill="#5a5a5a">One GPU, 48 GB</text>
+<text x="1505.0" y="256.5" text-anchor="middle" font-size="17" fill="#5a5a5a">Memory split,</text>
+<text x="1505.0" y="277.5" text-anchor="middle" font-size="17" fill="#5a5a5a">compute shared</text>
+<path d="M202 235H248" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<path d="M390 235H414" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<path d="M556 235H580" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<path d="M722 235H744V160H760" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<path d="M722 235H744V310H760" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<path d="M488 285V344" fill="none" stroke="#cc5f3c" stroke-width="2.2" marker-end="url(#orange)" stroke-dasharray="8 5"/>
+<path d="M1078 110V80H654V179" fill="none" stroke="#3f9c7e" stroke-width="2.2" marker-end="url(#green)" stroke-dasharray="8 5"/>
+<path d="M1078 360V400H654V291" fill="none" stroke="#3f9c7e" stroke-width="2.2" marker-end="url(#green)" stroke-dasharray="8 5"/>
+<rect x="20" y="484" width="1570" height="136" rx="12" fill="none" stroke="#d2d2d2" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="35" y="515" font-size="20" font-weight="600" fill="#111">6 · Monitoring</text>
+<rect x="254" y="514" width="230" height="80" rx="11" fill="#eeeeee" stroke="#9a9a9a" stroke-width="1.5"/>
+<text x="369.0" y="550.5" text-anchor="middle" font-size="21" font-weight="600" fill="#3a3a3a">Notebook</text>
+<text x="369.0" y="575.5" text-anchor="middle" font-size="17" fill="#5a5a5a">Reads the saved runs</text>
+<rect x="556" y="514" width="290" height="80" rx="11" fill="#eeeeee" stroke="#9a9a9a" stroke-width="1.5"/>
+<text x="701.0" y="550.5" text-anchor="middle" font-size="21" font-weight="600" fill="#3a3a3a">Metrics</text>
+<text x="701.0" y="575.5" text-anchor="middle" font-size="17" fill="#5a5a5a">Agents, gateway, vLLM, GPU</text>
+<rect x="918" y="514" width="210" height="80" rx="11" fill="#eeeeee" stroke="#9a9a9a" stroke-width="1.5"/>
+<text x="1023.0" y="550.5" text-anchor="middle" font-size="21" font-weight="600" fill="#3a3a3a">Prometheus</text>
+<text x="1023.0" y="575.5" text-anchor="middle" font-size="17" fill="#5a5a5a">Stores the metrics</text>
+<rect x="1200" y="514" width="262" height="80" rx="11" fill="#eeeeee" stroke="#9a9a9a" stroke-width="1.5"/>
+<text x="1331.0" y="550.5" text-anchor="middle" font-size="21" font-weight="600" fill="#3a3a3a">Grafana and alerts</text>
+<text x="1331.0" y="575.5" text-anchor="middle" font-size="17" fill="#5a5a5a">6 dashboards, 4 alerts</text>
+<path d="M556 554H490" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<path d="M846 554H912" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<path d="M1128 554H1194" fill="none" stroke="#808080" stroke-width="2.2" marker-end="url(#gray)"/>
+<rect x="20" y="637" width="19" height="19" rx="4" fill="#eeedfe" stroke="#8f87d8" stroke-width="1.5"/><text x="48" y="653" font-size="18" fill="#444">SwarmServe</text>
+<rect x="180" y="637" width="19" height="19" rx="4" fill="#e4f3ed" stroke="#6aa892" stroke-width="1.5"/><text x="208" y="653" font-size="18" fill="#444">vLLM</text>
+<path d="M290 647h40" stroke="#cc5f3c" stroke-width="2.2" stroke-dasharray="8 5"/><text x="340" y="653" font-size="18" fill="#444">Only when the workers have no room</text>
+<path d="M660 647h40" stroke="#3f9c7e" stroke-width="2.2" stroke-dasharray="8 5"/><text x="710" y="653" font-size="18" fill="#444">Reports the cached tokens of each answer</text></svg>

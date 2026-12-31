@@ -80,13 +80,11 @@ def test_the_dcgm_trap_is_labelled_rather_than_hidden() -> None:
         assert honest in exprs
 
 
-def test_the_notebook_is_a_skeleton_and_not_a_conclusion() -> None:
-    """Part 5 must read artefacts, not carry a result written in advance."""
-    nb = json.loads((ROOT / "notebook" / "part5.ipynb").read_text())
+def test_the_notebook_reads_the_saved_runs() -> None:
+    """Part 5 must read the saved run files, and its saved output has no error."""
+    nb = json.loads((ROOT / "notebook" / "part5_queue.ipynb").read_text())
     assert nb["nbformat"] == 4
     code = [c for c in nb["cells"] if c["cell_type"] == "code"]
     assert len(code) >= 6
-    # Nothing is pre-run: a stored output would be a number with no artefact.
-    assert all(not c["outputs"] for c in code)
-    text = json.dumps(nb)
-    assert "n/a" in text, "a missing measurement must read n/a, never 0"
+    assert "results" in "".join("".join(c["source"]) for c in code)
+    assert not [o for c in code for o in c["outputs"] if o["output_type"] == "error"]

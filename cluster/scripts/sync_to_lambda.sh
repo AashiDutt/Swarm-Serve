@@ -22,7 +22,7 @@ fi
 
 # Where the project lives on the box. ~/class6 was the class 6 lab's name
 # for it, and this is not that project.
-REMOTE_DIR="${REMOTE_DIR:-tinyharness-lab}"
+REMOTE_DIR="${REMOTE_DIR:-swarmserve}"
 
 echo "Sync Mac -> $LAMBDA:~/$REMOTE_DIR/  (from $ROOT)"
 ssh -i "$LAMBDA_SSH_KEY" -o StrictHostKeyChecking=accept-new "$LAMBDA" "mkdir -p ~/$REMOTE_DIR"

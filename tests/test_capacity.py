@@ -23,7 +23,7 @@ def test_a_shared_prefix_is_paid_for_once():
 
 
 def test_47_sequences_against_48_seats_is_not_a_prediction():
-    """STACK.md once called 47 "far above" 48. It is a tie."""
+    """An early plan once called 47 "far above" 48. It is a tie."""
     assert cap.first_limiter(47, 48) == "too_close"
     assert cap.first_limiter(20, 48) == "kv"
     assert cap.first_limiter(90, 48) == "decode_slots"

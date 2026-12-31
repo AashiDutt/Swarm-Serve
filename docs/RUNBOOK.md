@@ -20,7 +20,7 @@ Part B is the one to leave out if the time is short.
 
 **0.1 [laptop]** The smoke test on fake engines takes 10 seconds. All tests take about 3 minutes.
 
-    cd ~/Desktop/tinyharness-lab
+    cd swarmserve        # your clone of this repository
     make smoke-stub
     make test
     make alerts
@@ -31,7 +31,7 @@ Part B is the one to leave out if the time is short.
 
 **1.1 [laptop]** Print your public key.
 
-    ssh-keygen -y -f ~/.ssh/ABI-COURSE.pem
+    ssh-keygen -y -f ~/.ssh/YOUR_KEY.pem
 
 **1.2 [console]** Open https://cloud.lambda.ai, then **SSH keys**. If that key
 is not there, add it. Under **API keys**, create a key and keep it for step 2.3.
@@ -50,7 +50,7 @@ Wait for **Running**, then copy the IP address. Billing has started.
 
 **1.4 [laptop]** Set the address. Replace `THE_IP`.
 
-    cd ~/Desktop/tinyharness-lab
+    cd swarmserve        # your clone of this repository
     sed -i '' 's|^LAMBDA=.*|LAMBDA=ubuntu@THE_IP|' .env
 
 ## 2. Set up the box
@@ -160,8 +160,8 @@ it sees 46,068 MiB, the limit is not active, and the result says nothing about H
 **4.1 [laptop]** Copy the results and check that the archive is whole. Do it
 after part A, and again after part B.
 
-    cd ~/Desktop/tinyharness-lab && source .env && mkdir -p results
-    scp -i "$LAMBDA_SSH_KEY" "${LAMBDA}:tinyharness-lab/results/session2.tar.gz" results/
+    cd swarmserve && source .env && mkdir -p results
+    scp -i "$LAMBDA_SSH_KEY" "${LAMBDA}:swarmserve/results/session2.tar.gz" results/
     tar -xzf results/session2.tar.gz -C results && ls results
 
 You must see `smoke`, `rules`, `followup-runs`, `followup`, `v2` and, after part
@@ -173,7 +173,7 @@ Prometheus for a moment.
     # box
     sudo bash cluster/monitoring/charts.sh save
     # laptop
-    scp -i "$LAMBDA_SSH_KEY" "${LAMBDA}:tinyharness-lab/results/charts.tar.gz" results/charts-session2.tar.gz
+    scp -i "$LAMBDA_SSH_KEY" "${LAMBDA}:swarmserve/results/charts.tar.gz" results/charts-session2.tar.gz
     bash cluster/monitoring/charts.sh close
     CHARTS=charts-session2.tar.gz bash cluster/monitoring/charts.sh open
 
@@ -191,7 +191,7 @@ shutdown from inside the box does not stop the bill.
     python3 -m nbconvert --to notebook --execute --inplace notebook/part5_queue.ipynb
 
 Record null results in `DESIGN.md`. S6 and S8 against S2 and S7 decide the V2
-claim, with the rule in `NEXT.md` section 6.
+claim, with the rule in `docs/SESSION2_PLAN.md` section 6.
 
 ## If something fails
 
