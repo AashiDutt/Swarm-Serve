@@ -5,6 +5,8 @@ Every number is labelled **predicted** (paper) or **measured** (a scrape from
 our GPU). The measured results are in `report/RESULTS.md` (15 runs) and
 `report/RESULTS2.md` (second session, with V2 and HAMi).
 
+**The course questions of Part 8 are answered in [Part 8](#part-8-the-course-questions-with-scrapes).**
+
 ## Part 0. The application
 
 Track B, a tool-using agent. A small swarm of agents fixes bugs, adds
@@ -400,6 +402,215 @@ add it now, because no GPU run would have tested it.
 **A mistake in our trial.** The V2 trial ran one agent for each swarm and the old tasks, so it did not find an overload, and
 its target of 0.706 s was strict. A trial must use the same tasks and the same number of agents as the runs. The code does this now.
 It has local tests only, and the V2 results still have the old target.
+
+## Part 8. The course questions, with scrapes
+
+Every number here is **measured** on the RTX A6000. "First session" is runs 1 to 15, and "second session" is
+runs 21 to 25 and V2 (S1 to S8). The last gateway scrape of each run is in `metrics/gpu/`. The full scrapes
+(one each 5 seconds) are in `results/`, which git ignores.
+
+"Rules on" is `ORCH_CONTROLS=on`. "Rules off" is a plain proxy with round robin.
+
+### 1. What is the app, and which tokens are shared?
+
+Coding agents that fix bugs, add features and answer questions in small Python repositories (`app/harness/agent.py`).
+The app talks only to our gateway on port 8080.
+
+| Shared | Unique |
+|---|---|
+| Agent rules and six tool schemas, for all agents | Tool results: files, searches, test output |
+| Task text, for the agents of one task | The conversation, which grows at each step |
+
+Run 5, from `metrics/gpu/capstone/run-05-overload-controls-a.txt`:
+
+```
+orch_prefix_tokens_total{kind="cached"} 1510336
+orch_prefix_tokens_total{kind="prompt"} 1750525
+```
+
+So 86% of the prompt tokens came from the prefix cache. This count includes an agent's own earlier steps, and not only
+the text that agents share. Run 8 had the prefix cache off:
+
+![KV use and computed prompt tokens, with and without the prefix cache](plots/prefix_kv.png)
+
+### 2. What dies at guardrails, admit, place and queue?
+
+| Stage | What stops there | First session | Second session | Code |
+|---|---|---|---|---|
+| Guardrails | A bad request (`empty_prompt`, `prompt_too_long`, and others), 400 | 0 | 0 | `app/guardrails.py:47` |
+| Admit | `over_model_len`, 400 | 95 | 1,229 | `control/gateway/admission.py:246` |
+| Admit | `ttft_slo`, 503: background work, while live users wait too long | 762 | 1,755 | `control/gateway/admission.py:284` |
+| Admit | `queue_depth`, 503: the gateway or vLLM has too many requests | 156 | 787 | `control/gateway/admission.py:519`, `signals.py:349` |
+| Admit | `deadline_unmeetable`, 429 | 0 | 13 | `control/gateway/admission.py:291` |
+| Admit | `tenant_tokens`, 429 | 0 | 0 | `control/gateway/admission.py:258` |
+| Place | `no_eligible_pod`, 503: no worker can take it | see below | see below | `control/router/router.py:426` |
+| Queue | `timeout_queue`, 503: the time ended while it waited | 0 | 1 | `control/gateway/workerqueue.py:260` |
+
+`no_eligible_pod` was counted 141 and 110 times. **This name is not exact:** it also appears when a call to vLLM reaches
+its 60 s limit. So we cannot say how many of these died at Place.
+
+Run S3 used the most rules, from `metrics/gpu/v2/run-03-s3-competitive-on.txt`:
+
+```
+orch_shed_total{reason="deadline_unmeetable",code="429"} 13
+orch_shed_total{reason="no_eligible_pod",code="503"} 10
+orch_shed_total{reason="over_model_len",code="400"} 252
+orch_shed_total{reason="queue_depth",code="503"} 151
+orch_shed_total{reason="timeout_queue",code="503"} 1
+orch_shed_total{reason="ttft_slo",code="503"} 839
+```
+
+A separate test on the GPU triggered each rule on purpose: `report/session2/rules.json`. In it, 31 of 32 checks passed.
+The `over_model_len` check failed because its test prompt was too short. It passed in the repeat, `rules-repeat.json`.
+
+### 3. Where do we prevent work that will time out?
+
+- **Admit:** we estimate the full time of the request. If it is more than the time limit, the answer is
+  `deadline_unmeetable` (`admission.py:291`).
+- **Queue:** if the time ends while the request waits, the answer is `timeout_queue` (`workerqueue.py:260`).
+
+In both rule tests, vLLM got 0 calls for the refused request.
+
+### 4. Where do we protect KV?
+
+Before we send a request, we reserve KV for its prompt and its expected answer (`control/gateway/reserve.py:129`). If there
+is no space, the request waits in our queue. If all workers are above 90% KV use, `kv_pressure` refuses it (`signals.py:347`).
+
+| | Run 3, rules off | Run 11, rules on | Run 5, rules on |
+|---|---|---|---|
+| Agents for each task | 5 | 5 | adaptive, 1.6 on average |
+| Preemptions | 34 | 0 | 0 |
+| Highest KV use | 100% | 76% | 78% |
+| Solved tasks | 16 | 16 | 31 |
+
+The rules stopped preemption. They did not fix an out-of-memory error, because vLLM limits its own memory. Runs 3 and 11 also
+show that the rules alone did not solve more tasks.
+
+### 5. Where do we put interactive traffic first?
+
+- **In our queue:** less time left goes first, and background work gets a penalty of 10 seconds (`signals.py:392`).
+  A live request passed a background one in 5 of 5 tries.
+- **At admit:** `ttft_slo` refuses background work while the live p95 TTFT is over its target.
+- **When one worker is slow:** `p99_spread` refuses background work, and live work goes to the other worker
+  (`admission.py:286`). It acted only in the rule test: 15 background calls refused, and 15 of 15 live calls served.
+- **In vLLM:** we send a priority, and vLLM runs with `--scheduling-policy priority`.
+
+**Known problem:** background work can starve. No V2 run with the rules on solved a background task.
+
+### 6. Where do we stop one tenant from owning the GPU?
+
+Each tenant has a token limit for each minute (`admission.py:258`, `_over_cap`). The limit was too high to act in the runs.
+In the rule test, one tenant got a 429 and another tenant got a 200 (from `results/rules/tenant/gateway-metrics.txt`):
+
+```
+orch_shed_total{reason="tenant_tokens",code="429"} 3
+```
+
+### 7. Where do we hop, and what is not copied?
+
+Nowhere. Prefill and decode of a request run on the same worker, so no KV must move. The same line is in all 28 runs:
+
+```
+orch_kv_transfer_total 0
+orch_kv_transfer_tokens 0
+```
+
+`control/router/kvbus.py` can write a hop record (source, target, tokens, prefix, backend). It writes **only the record**. It moves
+no KV tensor, also with the NCCL and NIXL names. We tested it locally only. In place of a hop, we send an agent to the worker that has its prefix
+(`router.py`, `_sticky`): in run 5, only 8 of 632 steps changed worker.
+
+### 8. Where do we evict, and what becomes a ghost?
+
+vLLM evicts its own blocks, and our gateway evicts none (`orch_kv_evict_total 0`). If vLLM drops a prefix and our record still
+has it, the record is a ghost, and the router sends work to a cache that is not there. We correct it in two places:
+
+- vLLM reports `cached_tokens` for each answer, and `verify` compares them with our record (`control/router/prefix_index.py:94`).
+- When a worker restarts, we delete all its records (`admission.py:536`).
+
+```
+orch_prefix_ghost_total 517            # S3, five agents on the same work
+orch_prefix_ghost_tokens_total 1515904
+orch_prefix_ghost_total 0              # S8, adaptive
+```
+
+### 9. Where is the engine scheduler?
+
+```
+guardrails -> admit -> place -> our queue  ->  | vLLM: waiting -> running (or preempted) |
+```
+
+vLLM owns the batch, the KV blocks and preemption. We decide only which requests enter, where, and when. The two queues at the same moment:
+
+| Scrape | Worker | Waiting in our queue | Waiting in vLLM | Running | KV use |
+|---|---|---|---|---|---|
+| Run 3, 117 s | engine-0 | no queue | 19 | 9 | 93% |
+| Run 3, 117 s | engine-1 | no queue | 8 | 9 | 90% |
+| Run 5, 30 s | engine-0 | 2 | 0 | 5 | 78% |
+| Run 5, 30 s | engine-1 | 2 | 0 | 8 | 55% |
+
+![Requests that wait in our queue and inside vLLM, for runs 3, 11 and 5](plots/queue_depth.png)
+
+More detail is in `notebook/part5_queue.ipynb`.
+
+### 10. What limited concurrency on this GPU?
+
+**KV memory**, which we set to 40% of the pool for the experiment. In run 3 it was 100% full, with at most 28 of 32 seats in use
+on one worker. With the rules on and one agent for each task, KV was not full, and compute was the next limit.
+
+### 11. Four alerts
+
+They are in `cluster/monitoring/alerts.yml`, and all four fired in the second session. Most worker alerts were our own restarts.
+
+| Alert | It fires when | First action |
+|---|---|---|
+| `LiveTTFTOverTarget` | The live p95 TTFT is over the target for 1 minute | See why requests wait. Run fewer agents |
+| `KVFullAndPreempting` | KV use is over 90% and vLLM preempts | Check that the rules are on |
+| `WorkerDownOrStale` | A worker is down, or its metrics are older than 15 seconds | Restart this worker |
+| `SolvedTasksFall` | Fewer than 35% of tasks are solved in the last 5 minutes | Compare "too late" with "wrong" |
+
+### 12. If we scale, which pool?
+
+**Decode, with its KV.** The cache supplied 86% of the prompt tokens in run 5 and 70% in S8, so little prefill work was left. In S8, about 95% of
+the time in vLLM was decode. If most prompts were new, prefill would come first. Our workers do both jobs, so today we would add one full worker on a new
+GPU. We did not scale and did not use KEDA.
+
+### 13. What changes at 10 times the traffic?
+
+This is a plan, and not a measured result.
+
+1. Start one agent for each task, and add agents only when they help.
+2. Set a real token limit for each tenant, and give background work a small fixed share.
+3. Use the full KV pool. It is about 2.5 times larger on the same GPU.
+4. Measure the limit again. Here, the TTFT target failed at 32 live users.
+5. Add GPUs, with one full worker on each.
+
+**Three wrong next moves:**
+
+- **A higher `max-num-seqs`.** KV is the limit, so more seats cause more preemption.
+- **Another worker on the same GPU.** It needs a second copy of the weights and leaves less KV.
+- **More agents for each task.** Teams of 5 solved 16 tasks, and adaptive teams solved 31 and 34.
+
+### Overflow and TTFT, to be exact
+
+- **Overflow:** only a 503 or a 529 can overflow, and a 429 never does (`control/router/overflow.py:60`). The limit is the number of overflow requests. The target model
+  is Qwen3-4B-Instruct-2507. In the GPU test, 3 decisions were recorded and **0 requests were sent**.
+- **Cold TTFT is not our SLO.** The first answer after a restart took 0.26 s, and the next ones 0.23 s (median of ten restarts). The target of the first session, 1.793 s, is two times the live p95 TTFT
+  of a full trial with one team, and not one first answer.
+
+### Dashboards
+
+| The course asks for | Our dashboard (`cluster/monitoring/dashboards/`) |
+|---|---|
+| Cluster | `hardware.json` |
+| Success and failures | `success.json` |
+| Gateway, admission, sheds by reason | `gateway.json` |
+| Router | `routing.json` |
+| Queue depth by pod | `gateway.json`, "Our queue, for each worker" |
+| vLLM | `inference.json` |
+| Mooncake KV, or a hop store | None. No KV moved |
+| Pods, replicas, KEDA | None. The number of workers was fixed. Restarts are in `routing.json` |
+
+`agents.json` also shows the agents and their tasks.
 
 ## Rules set before the run
 

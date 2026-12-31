@@ -46,7 +46,7 @@ All numbers, limits and mistakes: [first session](report/RESULTS.md), [second se
 | 5. Queue | `control/gateway/workerqueue.py`, `reserve.py` | [part5_queue.ipynb](notebook/part5_queue.ipynb), A5 |
 | 6. Warm-up and failure | `control/router/warmup.py`, `benchmarks/followup.py` | A5 (ten restarts), A7 |
 | 7. Wiring | `control/gateway/serve.py`, `benchmarks/smoke.py` | 11 of 11 smoke checks on the GPU |
-| 8. Proof | `benchmarks/`, `cluster/monitoring/` | Dashboards, alerts, Locust, 28 runs |
+| 8. Proof | `benchmarks/`, `cluster/monitoring/` | [The course questions](DESIGN.md#part-8-the-course-questions-with-scrapes), dashboards, alerts, Locust, 28 runs |
 | V2: divided work | `app/collaborate.py`, `app/tasks/larger/` | [RESULTS2.md](report/RESULTS2.md) section 2 |
 
 ## Try it on a laptop
@@ -84,7 +84,8 @@ PYTHONPATH=. .venv/bin/python -m benchmarks.serve --stub
 | File | Content |
 |---|---|
 | [report/](report/) | Results of both sessions, with the raw tables |
-| [DESIGN.md](DESIGN.md) | Capacity, decisions, and what we changed and why |
+| [DESIGN.md](DESIGN.md) | Capacity, decisions, and the answers to the course questions |
+| [plots/](plots/) | Queue depth, KV with and without the prefix cache, and result charts. `python3 plots/make_plots.py` draws the first two |
 | [NEXT.md](NEXT.md) | The final plan, the architecture and what is left |
 | [RUNBOOK.md](RUNBOOK.md) | The steps of a GPU session |
 | [CONCEPTS.md](CONCEPTS.md), [STACK.md](STACK.md) | Background |
