@@ -1,7 +1,7 @@
 # SwarmServe: the design
 
 **The idea in one line:** when too many agents share a small GPU, they fill its KV memory and slow each other down. So
-SwarmServe decides which work enters the GPU, where it runs and when, and it uses fewer agents for each task.
+SwarmServe decides which work enters the GPU, where it runs and when, and it adds an agent only when the GPU has room.
 
 Numbers are **measured** on one RTX A6000, unless the text says **predicted**. All results are in
 [RESULTS.md](report/RESULTS.md) (runs 1 to 15) and [RESULTS2.md](report/RESULTS2.md) (runs 21 to 25, V2, HAMi, Locust).
@@ -153,7 +153,7 @@ starts an agent only when the GPU has room.
 
 | Question | Answer |
 |---|---|
-| Do fewer agents solve more? | Yes. 5 agents for each task solved 16 and 16 tasks. The full system, with about 2, solved 31 and 34 |
+| Do fewer agents solve more? | Yes, when the agents repeat the same small task. 5 agents for each task solved 16 and 16 tasks. The full system, with about 2, solved 31 and 34 |
 | Is that because of the gateway? | Mostly not. With teams of 2, the runs solved 28 with the rules off and 30 with them on |
 | What did the gateway give? | No preemption, and more prompt text from the cache |
 | Did V2 help? | It passed its rule: 4 and 8 solved tasks against 0 and 4, with 20% fewer tokens. The noise is large |

@@ -5,8 +5,12 @@ agent work enters the GPU, which worker runs it and when, and it refuses work th
 **28 agent runs** with graded coding tasks on the GPU, and separate tests of the queue, failures, HAMi and Locust load. The
 results that did not help are here too.
 
-> **Main result, fewer agents and about two times more solved tasks on the same GPU:** Teams of 5 agents solved 16 and 16 tasks.
-> The full system, with about 2 agents for each task, solved 31 and 34. Small teams give most of this gain, and not the gateway rules.
+> **Main result, about two times more solved tasks on the same GPU, without agents that repeat the same work:** when 5 agents tried the
+> same small task, they solved 16 and 16 tasks. The full system, with about 2 agents for each task, solved 31 and 34. Most of this gain
+> comes from the smaller teams, and not from the gateway rules.
+>
+> **This does not mean that fewer agents are always better:** an extra agent can help when it has different work to do and the GPU has room for it.
+> The [V2 runs](#session-2-v2-32-larger-tasks-and-divided-work) test this with larger tasks. The first result is good, but the noise is large.
 
 [![Run 3 and run 5 side by side: agents, gateway, KV memory and solved tasks](replay/runs-3-and-5.gif)](replay/runs-3-and-5.mp4)
 
@@ -134,7 +138,7 @@ All tables, methods and mistakes: [session 1](report/RESULTS.md), [session 2](re
 
 ## 5. What I found
 
-**1. Fewer agents solved about two times more tasks:** With 5 agents on each task, most of the work was repeated, and the agents filled the GPU.
+**1. Without repeated work, the GPU solved about two times more tasks:** With 5 agents on the same small task, most of the work was repeated, and the agents filled the GPU.
 Runs 13 to 15, with one or two agents, solved 28 to 30 tasks with or without the rules. So small teams explain most of the gain.
 
 ![Solved tasks and wait for each run of session 1](plots/summary.png)
@@ -166,7 +170,7 @@ The Grafana and Locust screenshots of the runs: [plots/dashboards/](plots/dashbo
 
 | Rule | Evidence |
 |---|---|
-| Start one agent for each task, and add agents only when they help | Runs 3, 4, 11 against 13 to 15, 24, 25 |
+| Start one agent for each task, and add an agent only when it has different work and the GPU has room | Runs 3, 4, 11 against 13 to 15, 24, 25 |
 | Reserve KV memory before a request goes to vLLM | Up to 51 preemptions with the rules off, 0 with the rules on |
 | Send the agent to its cache, and do not move the cache | Cache share 68% to 86%. Only 8 of 632 steps changed worker in run 5 |
 | Give background work a small fixed share | 14 of 3,339 background calls answered |
